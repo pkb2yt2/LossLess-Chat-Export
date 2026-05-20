@@ -1,0 +1,469 @@
+// Minimal markdown → AST parser tailored for AI-chat output.
+// Handles: ATX headings, fenced code, tables (GFM), blockquotes, ordered/unordered
+// (nested) lists, hr, paragraphs, and inline: bold, italic, strike, code, links,
+// images, line breaks, and math ($...$ inline / $$...$$ block).
+
+import type {
+  Block,
+  Inline,
+  ListBlock,
+  ListItem,
+  TableBlock,
+  TableCell,
+} from "../ast/types";
+import { text } from "../ast/types";
+
+export function parseMarkdown(src: string): Block[] {
+  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  const blocks: Block[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Blank line — skip.
+    if (/^\s*$/.test(line)) {
+      i++;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      blocks.push({ type: "hr" });
+      i++;
+      continue;
+    }
+
+    // ATX heading
+    const headingMatch = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length as 1 | 2 | 3 | 4 | 5 | 6;
+      blocks.push({
+        type: "heading",
+        level,
+        children: parseInline(headingMatch[2]),
+      });
+      i++;
+      continue;
+    }
+
+    // Fenced code (``` or ~~~)
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([^\s`]*)\s*$/);
+    if (fenceMatch) {
+      const fence = fenceMatch[1];
+      const lang = fenceMatch[2] || "";
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !new RegExp(`^\\s*${fence[0]}{${fence.length},}\\s*$`).test(lines[i])) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++; // closing fence
+      blocks.push({ type: "code", lang, source: codeLines.join("\n") });
+      continue;
+    }
+
+    // Block math: $$...$$ on its own line(s)
+    if (/^\s*\$\$\s*$/.test(line)) {
+      const mathLines: string[] = [];
+      i++;
+      while (i < lines.length && !/^\s*\$\$\s*$/.test(lines[i])) {
+        mathLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push({ type: "math", display: "block", tex: mathLines.join("\n").trim() });
+      continue;
+    }
+    // Block math single-line: $$ ... $$
+    const inlineBlockMath = line.match(/^\s*\$\$(.+)\$\$\s*$/);
+    if (inlineBlockMath) {
+      blocks.push({ type: "math", display: "block", tex: inlineBlockMath[1].trim() });
+      i++;
+      continue;
+    }
+    // Block math \[ ... \]
+    if (/^\s*\\\[\s*$/.test(line)) {
+      const mathLines: string[] = [];
+      i++;
+      while (i < lines.length && !/^\s*\\\]\s*$/.test(lines[i])) {
+        mathLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push({ type: "math", display: "block", tex: mathLines.join("\n").trim() });
+      continue;
+    }
+
+    // Blockquote
+    if (/^\s*>/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
+        i++;
+      }
+      blocks.push({ type: "blockquote", children: parseMarkdown(quoteLines.join("\n")) });
+      continue;
+    }
+
+    // Table (GFM)
+    const tableResult = tryParseTable(lines, i);
+    if (tableResult) {
+      blocks.push(tableResult.block);
+      i = tableResult.nextIndex;
+      continue;
+    }
+
+    // List (ordered or unordered)
+    const listResult = tryParseList(lines, i);
+    if (listResult) {
+      blocks.push(listResult.block);
+      i = listResult.nextIndex;
+      continue;
+    }
+
+    // Paragraph — collect consecutive non-blank, non-block lines
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      !/^\s*$/.test(lines[i]) &&
+      !isBlockStart(lines, i)
+    ) {
+      paraLines.push(lines[i]);
+      i++;
+    }
+    if (paraLines.length) {
+      blocks.push({
+        type: "paragraph",
+        children: parseInline(paraLines.join("\n")),
+      });
+    }
+  }
+
+  return blocks;
+}
+
+function isBlockStart(lines: string[], i: number): boolean {
+  const line = lines[i];
+  if (/^#{1,6}\s+/.test(line)) return true;
+  if (/^\s*(`{3,}|~{3,})/.test(line)) return true;
+  if (/^\s*\$\$/.test(line)) return true;
+  if (/^\s*\\\[/.test(line)) return true;
+  if (/^\s*>/.test(line)) return true;
+  if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) return true;
+  // List start
+  if (/^\s*([-*+])\s+/.test(line)) return true;
+  if (/^\s*\d+[.)]\s+/.test(line)) return true;
+  // Table header followed by separator
+  if (line.includes("|") && i + 1 < lines.length && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(lines[i + 1])) return true;
+  return false;
+}
+
+function tryParseTable(lines: string[], i: number): { block: TableBlock; nextIndex: number } | null {
+  const headerLine = lines[i];
+  if (!headerLine.includes("|")) return null;
+  const sepLine = lines[i + 1];
+  if (!sepLine || !/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(sepLine)) return null;
+
+  const splitRow = (s: string): string[] =>
+    s.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map(c => c.trim());
+
+  const headerCells = splitRow(headerLine).map<TableCell>(c => ({ children: parseInline(c) }));
+  const alignments = splitRow(sepLine).map(s => {
+    const left = s.startsWith(":");
+    const right = s.endsWith(":");
+    if (left && right) return "center" as const;
+    if (right) return "right" as const;
+    if (left) return "left" as const;
+    return null;
+  });
+
+  const rows: TableCell[][] = [];
+  let j = i + 2;
+  while (j < lines.length && lines[j].includes("|") && !/^\s*$/.test(lines[j])) {
+    rows.push(splitRow(lines[j]).map<TableCell>(c => ({ children: parseInline(c) })));
+    j++;
+  }
+
+  return {
+    block: { type: "table", header: headerCells, rows, alignments },
+    nextIndex: j,
+  };
+}
+
+function tryParseList(lines: string[], i: number): { block: ListBlock; nextIndex: number } | null {
+  const firstLine = lines[i];
+  const ulMatch = firstLine.match(/^(\s*)([-*+])\s+(.*)$/);
+  const olMatch = firstLine.match(/^(\s*)(\d+)[.)]\s+(.*)$/);
+  if (!ulMatch && !olMatch) return null;
+
+  const ordered = !!olMatch;
+  const baseIndent = (ulMatch ?? olMatch)![1].length;
+  const start = olMatch ? parseInt(olMatch[2], 10) : undefined;
+
+  const items: ListItem[] = [];
+  let j = i;
+  while (j < lines.length) {
+    const line = lines[j];
+    if (/^\s*$/.test(line)) {
+      // Allow single blank line between items
+      if (j + 1 < lines.length && matchesListMarker(lines[j + 1], baseIndent, ordered)) {
+        j++;
+        continue;
+      }
+      break;
+    }
+    const m = ordered
+      ? line.match(/^(\s*)(\d+)[.)]\s+(.*)$/)
+      : line.match(/^(\s*)([-*+])\s+(.*)$/);
+    if (!m || m[1].length !== baseIndent) break;
+
+    // Collect item content (first line + continuation lines indented deeper)
+    const itemLines: string[] = [m[3]];
+    j++;
+    while (j < lines.length) {
+      const cont = lines[j];
+      if (/^\s*$/.test(cont)) {
+        // peek ahead: continuation only if next non-blank is more indented than baseIndent
+        // and not a new list marker at base indent
+        if (j + 1 < lines.length && matchesListMarker(lines[j + 1], baseIndent, ordered)) break;
+        if (j + 1 < lines.length && /^\s+\S/.test(lines[j + 1]) && getIndent(lines[j + 1]) > baseIndent) {
+          itemLines.push("");
+          j++;
+          continue;
+        }
+        break;
+      }
+      if (matchesListMarker(cont, baseIndent, ordered)) break;
+      if (getIndent(cont) <= baseIndent && !/^\s/.test(cont)) break;
+      // Strip the item's base indent for nested parsing
+      itemLines.push(cont.replace(new RegExp(`^\\s{0,${baseIndent + 2}}`), ""));
+      j++;
+    }
+
+    items.push({ children: parseMarkdown(itemLines.join("\n")) });
+  }
+
+  return {
+    block: { type: "list", ordered, start, items },
+    nextIndex: j,
+  };
+}
+
+function getIndent(line: string): number {
+  const m = line.match(/^(\s*)/);
+  return m ? m[1].length : 0;
+}
+
+function matchesListMarker(line: string, indent: number, ordered: boolean): boolean {
+  if (getIndent(line) !== indent) return false;
+  return ordered ? /^\s*\d+[.)]\s+/.test(line) : /^\s*[-*+]\s+/.test(line);
+}
+
+// --- Inline parsing ---------------------------------------------------------
+
+export function parseInline(src: string): Inline[] {
+  const out: Inline[] = [];
+  let i = 0;
+  let buf = "";
+  const flush = () => {
+    if (buf) {
+      out.push(text(buf));
+      buf = "";
+    }
+  };
+
+  while (i < src.length) {
+    const ch = src[i];
+
+    // Hard line break: two spaces + newline, or backslash + newline
+    if ((ch === " " && src[i + 1] === " " && src[i + 2] === "\n") || (ch === "\\" && src[i + 1] === "\n")) {
+      flush();
+      out.push({ type: "br" });
+      i += ch === " " ? 3 : 2;
+      continue;
+    }
+
+    // Inline math: $...$  (not escaped, no $$)
+    if (ch === "$" && src[i + 1] !== "$") {
+      const end = findUnescaped(src, "$", i + 1);
+      if (end !== -1 && end > i + 1) {
+        const tex = src.slice(i + 1, end);
+        // Heuristic: avoid catching currency like "$5" — require non-space after $ and non-space before closing $
+        if (!/^\s/.test(tex) && !/\s$/.test(tex) && tex.length > 0) {
+          flush();
+          out.push({ type: "math-inline", tex });
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    // Inline math \( ... \)
+    if (ch === "\\" && src[i + 1] === "(") {
+      const end = src.indexOf("\\)", i + 2);
+      if (end !== -1) {
+        flush();
+        out.push({ type: "math-inline", tex: src.slice(i + 2, end).trim() });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // Inline code: `...`
+    if (ch === "`") {
+      // Count opening backticks
+      let ticks = 0;
+      while (src[i + ticks] === "`") ticks++;
+      const open = "`".repeat(ticks);
+      const closeIdx = src.indexOf(open, i + ticks);
+      if (closeIdx !== -1) {
+        flush();
+        const code = src.slice(i + ticks, closeIdx).replace(/^\s+|\s+$/g, "");
+        // ChatGPT often wraps math in backticks instead of $...$ — auto-detect
+        // LaTeX-looking content and route to math-inline.
+        if (looksLikeLatex(code)) {
+          out.push({ type: "math-inline", tex: code });
+        } else {
+          out.push({ type: "code", value: code });
+        }
+        i = closeIdx + ticks;
+        continue;
+      }
+    }
+
+    // Bold ** or __
+    if ((ch === "*" || ch === "_") && src[i + 1] === ch) {
+      const marker = ch + ch;
+      const end = src.indexOf(marker, i + 2);
+      if (end !== -1 && end > i + 2) {
+        flush();
+        out.push({ type: "bold", children: parseInline(src.slice(i + 2, end)) });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // Italic * or _
+    if (ch === "*" || ch === "_") {
+      const end = findInlineClose(src, ch, i + 1);
+      if (end !== -1 && end > i + 1) {
+        flush();
+        out.push({ type: "italic", children: parseInline(src.slice(i + 1, end)) });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Strike ~~
+    if (ch === "~" && src[i + 1] === "~") {
+      const end = src.indexOf("~~", i + 2);
+      if (end !== -1) {
+        flush();
+        out.push({ type: "strike", children: parseInline(src.slice(i + 2, end)) });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // Image ![alt](src) — emitted as inline link-shaped node (renderers can promote
+    // to block image if it's alone in a paragraph).
+    if (ch === "!" && src[i + 1] === "[") {
+      const closeBracket = src.indexOf("]", i + 2);
+      if (closeBracket !== -1 && src[closeBracket + 1] === "(") {
+        const closeParen = src.indexOf(")", closeBracket + 2);
+        if (closeParen !== -1) {
+          const alt = src.slice(i + 2, closeBracket);
+          const url = src.slice(closeBracket + 2, closeParen);
+          flush();
+          // Represent as link to keep inline simple; image-block promotion happens later.
+          out.push({ type: "link", href: url, children: [text(alt || url)] });
+          i = closeParen + 1;
+          continue;
+        }
+      }
+    }
+
+    // Link [text](href)
+    if (ch === "[") {
+      const closeBracket = findUnescaped(src, "]", i + 1);
+      if (closeBracket !== -1 && src[closeBracket + 1] === "(") {
+        const closeParen = src.indexOf(")", closeBracket + 2);
+        if (closeParen !== -1) {
+          const linkText = src.slice(i + 1, closeBracket);
+          const href = src.slice(closeBracket + 2, closeParen);
+          flush();
+          out.push({ type: "link", href, children: parseInline(linkText) });
+          i = closeParen + 1;
+          continue;
+        }
+      }
+    }
+
+    // Newline → soft break (space)
+    if (ch === "\n") {
+      buf += " ";
+      i++;
+      continue;
+    }
+
+    // Escape
+    if (ch === "\\" && i + 1 < src.length) {
+      buf += src[i + 1];
+      i += 2;
+      continue;
+    }
+
+    buf += ch;
+    i++;
+  }
+  flush();
+  return out;
+}
+
+// Heuristic: is this code-span content actually LaTeX that ChatGPT wrapped
+// in backticks by mistake? Conservative — we want true negatives on legitimate
+// code (paths like C:\Users\foo, regex \d+, escapes \n\t).
+function looksLikeLatex(s: string): boolean {
+  if (!s) return false;
+  // Common code-language tells that mean "this is real code, not LaTeX"
+  if (/\b(?:function|return|const|let|var|import|from|class|public|private|def|if|else|for|while|switch|case|print|println|console\.log|System\.out)\b/.test(s)) return false;
+  if (/^[A-Z]:[\\/]/.test(s.trim())) return false; // Windows path
+  if (/^\/[a-zA-Z]/.test(s.trim()) && !/\\/.test(s.trim())) return false; // Unix path (no backslashes)
+  if (/[(){};,]\s*\/\//.test(s)) return false; // C-style comment
+  if (/=>\s*[a-z(]/.test(s)) return false; // arrow function
+  if (/[a-z]\(/.test(s) && !/\\(?:operatorname|text|mathbb|mathcal|mathfrak|mathbf|mathrm|mathit|sf|tt|frac|sqrt|sum|prod|int)/.test(s)) {
+    // Function-call-like with NO LaTeX command — probably code
+    if (!/\\[A-Za-z]+/.test(s)) return false;
+  }
+  // Positive signals
+  const latexCommandCount = (s.match(/\\[A-Za-z]+/g) ?? []).length;
+  if (latexCommandCount === 0) return false;
+  // If the span starts with a LaTeX command, very likely math.
+  if (/^\s*\\[A-Za-z]+/.test(s)) return true;
+  // Contains characteristic math structures.
+  if (/[_^]\{[^}]*\}/.test(s)) return true; // _{...} or ^{...}
+  if (/\\(?:frac|sqrt|sum|prod|int|lim|mathbb|mathcal|mathfrak|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|nu|pi|rho|sigma|tau|phi|chi|psi|omega|Alpha|Beta|Gamma|Delta|Sigma|Omega|infty|partial|nabla|cdot|times|pm|leq|geq|neq|approx|in|notin|forall|exists)\b/.test(s)) return true;
+  // Two or more LaTeX commands is a very strong signal.
+  if (latexCommandCount >= 2) return true;
+  return false;
+}
+
+function findUnescaped(src: string, char: string, start: number): number {
+  for (let k = start; k < src.length; k++) {
+    if (src[k] === "\\") { k++; continue; }
+    if (src[k] === char) return k;
+  }
+  return -1;
+}
+
+function findInlineClose(src: string, char: string, start: number): number {
+  // Don't close if doubled (handled by bold) or if escaped.
+  for (let k = start; k < src.length; k++) {
+    if (src[k] === "\\") { k++; continue; }
+    if (src[k] === char) {
+      if (src[k + 1] === char) return -1; // doubled, leave for bold pass
+      return k;
+    }
+  }
+  return -1;
+}
