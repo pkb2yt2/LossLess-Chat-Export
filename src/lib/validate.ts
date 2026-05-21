@@ -83,6 +83,6 @@ export function assertExportRequest(value: unknown): value is import("./messages
   if (!isPlainObject(value)) return false;
   if (value.kind !== "export-request") return false;
   const f = value.format;
-  if (f !== "markdown" && f !== "docx" && f !== "pdf" && f !== "raw-json") return false;
+  if (f !== "markdown" && f !== "docx" && f !== "pdf") return false;
   return true;
 }

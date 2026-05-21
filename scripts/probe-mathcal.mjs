@@ -1,0 +1,12 @@
+import { JSDOM } from "jsdom";
+import temml from "temml";
+const j = new JSDOM(`<!doctype html><body></body>`);
+globalThis.DOMParser = j.window.DOMParser;
+const m = temml.renderToString(String.raw`\mathcal{L}(x, \lambda, \nu)`, { displayMode: true, strict: false, throwOnError: false, annotate: false });
+console.log(m);
+console.log("---");
+const m2 = temml.renderToString(String.raw`f(x)`, { displayMode: true, strict: false, throwOnError: false, annotate: false });
+console.log(m2);
+console.log("---");
+const m3 = temml.renderToString(String.raw`g_i(x^\star) \le 0`, { displayMode: true, strict: false, throwOnError: false, annotate: false });
+console.log(m3);

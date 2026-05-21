@@ -186,15 +186,9 @@ async function handle(req: OffscreenRenderRequest): Promise<RenderResponseOk | R
   }
 }
 
-interface MakeBlobUrlRequest {
-  kind: "offscreen-make-blob-url";
-  text: string;
-  mime: string;
-}
-
 chrome.runtime.onMessage.addListener(
   (
-    msg: OffscreenRenderRequest | RevokeRequest | MakeBlobUrlRequest | { kind?: string },
+    msg: OffscreenRenderRequest | RevokeRequest | { kind?: string },
     sender,
     sendResponse
   ) => {
@@ -206,21 +200,6 @@ chrome.runtime.onMessage.addListener(
     if (msg && (msg as { kind?: string }).kind === "offscreen-revoke") {
       try { URL.revokeObjectURL((msg as RevokeRequest).blobUrl); } catch { /* ignore */ }
       sendResponse({ ok: true });
-      return false;
-    }
-    if (msg && (msg as { kind?: string }).kind === "offscreen-make-blob-url") {
-      try {
-        const m = msg as MakeBlobUrlRequest;
-        const blob = new Blob([m.text], { type: m.mime || "application/octet-stream" });
-        const blobUrl = URL.createObjectURL(blob);
-        sendResponse({ kind: "offscreen-make-blob-url-response", ok: true, blobUrl });
-      } catch (err) {
-        sendResponse({
-          kind: "offscreen-make-blob-url-response",
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
       return false;
     }
     return false;

@@ -162,15 +162,6 @@
   </button>
 </div>
 
-<button
-  class="json-btn"
-  onclick={() => { format = "raw-json"; handleExport(); }}
-  disabled={busy}
-  title="Download the raw conversation JSON straight from ChatGPT's API (debug)"
->
-  Save raw JSON (debug)
-</button>
-
 <button class="export-btn" onclick={handleExport} disabled={busy}>
   {busy ? "Exporting…" : "Export this chat"}
 </button>

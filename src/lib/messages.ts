@@ -2,7 +2,7 @@
 
 import type { Conversation } from "../ast/types";
 
-export type ExportFormat = "markdown" | "docx" | "pdf" | "raw-json";
+export type ExportFormat = "markdown" | "docx" | "pdf";
 
 export interface OffscreenRenderRequest {
   kind: "offscreen-render";
@@ -101,23 +101,6 @@ export interface ExportRequest {
 
 export interface AstRequest {
   kind: "ast-request";
-}
-
-export interface RawJsonRequest {
-  kind: "raw-json-request";
-}
-
-export interface RawJsonResponse {
-  kind: "raw-json-response";
-  ok: true;
-  json: string; // pretty-printed JSON
-  conversationId: string;
-}
-
-export interface RawJsonError {
-  kind: "raw-json-response";
-  ok: false;
-  error: string;
 }
 
 export interface AstResponse {

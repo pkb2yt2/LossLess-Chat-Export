@@ -168,7 +168,33 @@ function tryParseTable(lines: string[], i: number): { block: TableBlock; nextInd
   const splitRow = (s: string): string[] =>
     s.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map(c => c.trim());
 
-  const headerCells = splitRow(headerLine).map<TableCell>(c => ({ children: parseInline(c) }));
+  // Table cells frequently contain raw LaTeX. Three patterns we handle:
+  //   (a) Wrapped in \(...\) or \[...\] — strip delimiters, pass tex to math
+  //   (b) Wrapped in $...$ — handled by parseInline already
+  //   (c) Bare LaTeX with no delimiters (`\bar{x}=\frac{1}{n}...`) — auto-detect
+  // For (a) and (c) we route the whole cell to math-inline. For mixed cells
+  // (text + inline math), we let parseInline handle it normally.
+  const parseCell = (c: string): Inline[] => {
+    if (c.length < 2) return parseInline(c);
+    // (a) \(...\) delimiters — strip and treat as math
+    const parenMatch = c.match(/^\\\((.+)\\\)$/s);
+    if (parenMatch) {
+      return [{ type: "math-inline", tex: parenMatch[1].trim() }];
+    }
+    // (a') \[...\] display-math delimiters
+    const brackMatch = c.match(/^\\\[(.+)\\\]$/s);
+    if (brackMatch) {
+      return [{ type: "math-inline", tex: brackMatch[1].trim() }];
+    }
+    // (c) Bare LaTeX
+    if (looksLikeLatex(c)) {
+      return [{ type: "math-inline", tex: c }];
+    }
+    // Otherwise fall through to normal inline parsing (handles $...$).
+    return parseInline(c);
+  };
+
+  const headerCells = splitRow(headerLine).map<TableCell>(c => ({ children: parseCell(c) }));
   const alignments = splitRow(sepLine).map(s => {
     const left = s.startsWith(":");
     const right = s.endsWith(":");
@@ -181,7 +207,7 @@ function tryParseTable(lines: string[], i: number): { block: TableBlock; nextInd
   const rows: TableCell[][] = [];
   let j = i + 2;
   while (j < lines.length && lines[j].includes("|") && !/^\s*$/.test(lines[j])) {
-    rows.push(splitRow(lines[j]).map<TableCell>(c => ({ children: parseInline(c) })));
+    rows.push(splitRow(lines[j]).map<TableCell>(c => ({ children: parseCell(c) })));
     j++;
   }
 

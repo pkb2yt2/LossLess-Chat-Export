@@ -20,7 +20,21 @@ import {
 } from "docx";
 import { xml2js } from "xml-js";
 
+function stripMathDelimiters(tex: string): string {
+  let s = tex.trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    if (s.startsWith("\\(") && s.endsWith("\\)")) { s = s.slice(2, -2).trim(); changed = true; }
+    else if (s.startsWith("\\[") && s.endsWith("\\]")) { s = s.slice(2, -2).trim(); changed = true; }
+    else if (s.startsWith("$$") && s.endsWith("$$") && s.length >= 4) { s = s.slice(2, -2).trim(); changed = true; }
+    else if (s.startsWith("$") && s.endsWith("$") && s.length >= 2) { s = s.slice(1, -1).trim(); changed = true; }
+  }
+  return s;
+}
+
 function texToMathML(tex: string, displayMode: boolean): string {
+  tex = stripMathDelimiters(tex);
   try {
     return temml.renderToString(tex, {
       displayMode,

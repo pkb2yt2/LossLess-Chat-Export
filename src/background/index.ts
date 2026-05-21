@@ -53,6 +53,7 @@ interface JobState {
   filename?: string;
   error?: string;
   startedAt?: number;
+  renderStartedAt?: number;   // epoch ms when fetching ended / rendering began
   summary?: JobUpdate["summary"];
   step?: JobUpdate["step"];
 }
@@ -77,12 +78,22 @@ function snapshot(): JobUpdate {
 }
 
 function computeEta(): number | undefined {
-  if (!job.startedAt) return undefined;
   if (job.stage === "idle" || job.stage === "done" || job.stage === "error") return undefined;
-  if (job.progress <= 0.01) return undefined;
-  const elapsed = (Date.now() - job.startedAt) / 1000;
-  const total = elapsed / job.progress;
-  return Math.max(0, Math.ceil(total - elapsed));
+  // Suppress ETA during fetching — we don't know the work size yet, so
+  // extrapolating from the tiny fetch progress fraction gives huge wrong
+  // numbers (e.g. 100 minutes on a chat that'll finish in 30s).
+  if (job.stage === "fetching") return undefined;
+  // Suppress during saving too — the download poller is on an artificial
+  // timer and ETA would jitter wildly.
+  if (job.stage === "saving") return undefined;
+  if (!job.renderStartedAt) return undefined;
+  // Render maps [0.10, 0.85] of the overall progress. Compute the in-render
+  // fraction so ETA reflects render work, not the (already-done) fetch.
+  const renderFrac = Math.max(0, (job.progress - FETCH_END) / (RENDER_END - FETCH_END));
+  if (renderFrac < 0.02) return undefined;
+  const renderElapsed = (Date.now() - job.renderStartedAt) / 1000;
+  const total = renderElapsed / renderFrac;
+  return Math.max(0, Math.ceil(total - renderElapsed));
 }
 
 function setStage(stage: JobStage, progress: number, extra: Partial<JobState> = {}) {
@@ -287,45 +298,6 @@ async function runExport(req: ExportRequest): Promise<void> {
     if (!tab.id) throw new Error("Active tab has no id.");
     if (!isChatGPTUrl(tab.url)) throw new Error("Open a ChatGPT conversation tab first.");
 
-    // Short-circuit: raw JSON export goes straight from content script to disk.
-    // No AST parsing, no rendering — just the bytes ChatGPT's API returned.
-    // Service workers don't have URL.createObjectURL, so we have the offscreen
-    // doc create the blob URL on our behalf (it has full DOM/Blob APIs).
-    if (req.format === "raw-json") {
-      setStage("fetching", 0.4);
-      const rawResp = await chrome.tabs.sendMessage(tab.id, { kind: "raw-json-request" }) as
-        | { kind: "raw-json-response"; ok: true; json: string; conversationId: string }
-        | { kind: "raw-json-response"; ok: false; error: string };
-      if (!rawResp || rawResp.kind !== "raw-json-response" || !rawResp.ok) {
-        throw new Error(
-          rawResp && rawResp.kind === "raw-json-response" && !rawResp.ok
-            ? rawResp.error
-            : "No response from content script."
-        );
-      }
-      const filename = `chatgpt-${rawResp.conversationId.slice(0, 8)}.json`;
-      setStage("saving", RENDER_END, { filename });
-      // Ask the offscreen doc to wrap our string in a blob URL.
-      await ensureOffscreenDocument();
-      const blobResp = (await chrome.runtime.sendMessage({
-        kind: "offscreen-make-blob-url",
-        text: rawResp.json,
-        mime: "application/json",
-      })) as { kind: "offscreen-make-blob-url-response"; ok: true; blobUrl: string } | undefined;
-      if (!blobResp || !blobResp.ok) {
-        throw new Error("Could not create blob URL in offscreen document.");
-      }
-      blobUrl = blobResp.blobUrl;
-      await chrome.downloads.download({
-        url: blobUrl,
-        filename,
-        saveAs: true,
-        conflictAction: "uniquify",
-      });
-      setStage("done", 1, { filename });
-      return;
-    }
-
     setStage("fetching", 0.03);
     const conv = await requestAst(tab.id);
     setStage("fetching", FETCH_END);
@@ -362,6 +334,7 @@ async function runExport(req: ExportRequest): Promise<void> {
       filename,
       summary,
       step: { totalMessages: work.messages, totalPages: work.estPages },
+      renderStartedAt: Date.now(),
     });
     const offscreen = await callOffscreenRenderer(
       conv,

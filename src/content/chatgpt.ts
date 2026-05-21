@@ -237,30 +237,5 @@ chrome.runtime.onMessage.addListener((msg: { kind?: string }, sender, sendRespon
     return true;
   }
 
-  if (msg?.kind === "raw-json-request") {
-    (async () => {
-      const id = getConversationIdFromUrl();
-      if (!id) throw new Error("Open a ChatGPT conversation first (URL must include /c/...).");
-      const data = await fetchConversation(id);
-      return { id, data };
-    })()
-      .then(({ id, data }) => {
-        sendResponse({
-          kind: "raw-json-response",
-          ok: true,
-          json: JSON.stringify(data, null, 2),
-          conversationId: id,
-        });
-      })
-      .catch((err: unknown) => {
-        sendResponse({
-          kind: "raw-json-response",
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
-    return true;
-  }
-
   return false;
 });

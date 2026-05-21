@@ -11,6 +11,7 @@ export interface Theme {
   mono: PDFFont;
   monoBold: PDFFont;
   monoItalic: PDFFont;
+  symbol: PDFFont;       // For Greek + math glyphs that body can't draw.
   fg: RGB;
   muted: RGB;
   link: RGB;
@@ -41,12 +42,15 @@ export async function makeCursor(): Promise<Cursor> {
   const mono = wrapFont(await doc.embedFont(StandardFonts.Courier));
   const monoBold = wrapFont(await doc.embedFont(StandardFonts.CourierBold));
   const monoItalic = wrapFont(await doc.embedFont(StandardFonts.CourierOblique));
+  // Symbol font for Greek/math glyphs in PROSE text. We don't wrap it because
+  // wrapFont's WinAnsi-probe sanitizer would reject Symbol's special glyphs.
+  const symbol = await doc.embedFont(StandardFonts.Symbol);
   const pageWidth = 595.28; // A4
   const pageHeight = 841.89;
   const margin = 56;
   const theme: Theme = {
     body, bodyBold, bodyItalic, bodyBoldItalic,
-    mono, monoBold, monoItalic,
+    mono, monoBold, monoItalic, symbol,
     fg: rgb(0.13, 0.13, 0.13),
     muted: rgb(0.45, 0.45, 0.45),
     link: rgb(0.1, 0.45, 0.91),
@@ -121,32 +125,99 @@ export function wrapFont(font: PDFFont): PDFFont {
   return font;
 }
 
+// Codepoints we PREFER to draw via the Symbol font even when they appear in
+// prose context. The Times/Helvetica fonts can't render any of these. Keep in
+// sync conceptually with SYMBOL_PREFERRED in math-render.ts. Anything not in
+// this set goes through the normal sanitize → ASCII transliteration path.
+const PROSE_SYMBOL_PREFERRED = new Set<number>([
+  // Greek lowercase (Symbol supports all 24)
+  0x03b1, 0x03b2, 0x03b3, 0x03b4, 0x03b5, 0x03b6, 0x03b7, 0x03b8,
+  0x03b9, 0x03ba, 0x03bb, 0x03bc, 0x03bd, 0x03be, 0x03bf, 0x03c0,
+  0x03c1, 0x03c3, 0x03c4, 0x03c5, 0x03c6, 0x03c7, 0x03c8, 0x03c9,
+  0x03c2,
+  // Greek uppercase (Symbol supports all 24)
+  0x0391, 0x0392, 0x0393, 0x0394, 0x0395, 0x0396, 0x0397, 0x0398,
+  0x0399, 0x039a, 0x039b, 0x039c, 0x039d, 0x039e, 0x039f, 0x03a0,
+  0x03a1, 0x03a3, 0x03a4, 0x03a5, 0x03a6, 0x03a7, 0x03a8, 0x03a9,
+  // Greek variants
+  0x03d1, 0x03d2, 0x03d5, 0x03d6,
+  // Math operators Symbol covers
+  0x2200, 0x2202, 0x2203, 0x2205, 0x2207, 0x2208, 0x2209,
+  0x220f, 0x2211, 0x2212, 0x221a, 0x221d, 0x221e, 0x2220,
+  0x2227, 0x2228, 0x2229, 0x222a, 0x222b,
+  0x2234, 0x223c, 0x2245, 0x2248, 0x2260, 0x2261, 0x2264, 0x2265,
+  0x2282, 0x2283, 0x2286, 0x2287, 0x2295, 0x2297, 0x22a5,
+  // Arrows Symbol covers
+  0x2190, 0x2191, 0x2192, 0x2193, 0x2194,
+  0x21d0, 0x21d1, 0x21d2, 0x21d3, 0x21d4,
+  // Letter-like Symbol covers
+  0x2111, 0x2118, 0x211c, 0x2135,
+]);
+
+// Substitute table for codepoints Symbol can't draw but a similar one CAN.
+const PROSE_SYMBOL_SUBSTITUTE: Record<string, string> = {
+  // Variant Greek → standard
+  "ϵ": "ε", "ϱ": "ρ",
+  // Long arrows → short
+  "⟶": "→", "⟵": "←", "⟷": "↔",
+  "⟹": "⇒", "⟸": "⇐", "⟺": "⇔",
+};
+
+function proseFontFor(ch: string, theme: Theme): PDFFont | null {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return null;
+  if (PROSE_SYMBOL_PREFERRED.has(cp)) return theme.symbol;
+  return null;
+}
+
 export function safeDrawText(
   cursor: Cursor,
   text: string,
   opts: { x?: number; y?: number; font: PDFFont; size: number; color: RGB }
 ) {
-  const x = opts.x ?? cursor.x;
+  const startX = opts.x ?? cursor.x;
   const y = opts.y ?? cursor.y;
-  let safe = sanitizeWinAnsi(text);
-  // Final guard: ask the font to encode. If anything still fails, probe per
-  // char and substitute "?". This is the last line of defense so an export
-  // never crashes on an unanticipated codepoint.
-  try {
-    opts.font.encodeText(safe);
-  } catch {
-    let rescued = "";
-    for (const ch of safe) {
-      try {
-        opts.font.encodeText(ch);
-        rescued += ch;
-      } catch {
-        rescued += "?";
-      }
-    }
-    safe = rescued;
+  // Apply substitute table first so variants map to draw-able codepoints.
+  let pre = "";
+  for (const ch of text) {
+    pre += PROSE_SYMBOL_SUBSTITUTE[ch] ?? ch;
   }
-  cursor.page.drawText(safe, { x, y, font: opts.font, size: opts.size, color: opts.color });
+  // Split into runs of (font, text). Default font is opts.font; Greek/math
+  // chars go to the Symbol font. Adjacent same-font chars are merged.
+  type Run = { font: PDFFont; text: string };
+  const runs: Run[] = [];
+  let curFont: PDFFont = opts.font;
+  let curBuf = "";
+  for (const ch of pre) {
+    const symFont = proseFontFor(ch, cursor.theme);
+    const wanted = symFont ?? opts.font;
+    if (wanted !== curFont && curBuf.length > 0) {
+      runs.push({ font: curFont, text: curBuf });
+      curBuf = "";
+    }
+    curFont = wanted;
+    curBuf += ch;
+  }
+  if (curBuf.length > 0) runs.push({ font: curFont, text: curBuf });
+
+  // Draw each run with its own font, advancing x.
+  let cx = startX;
+  for (const run of runs) {
+    let s = run.font === cursor.theme.symbol ? run.text : sanitizeWinAnsi(run.text);
+    // Final guard: per-char encoding probe.
+    try {
+      run.font.encodeText(s);
+    } catch {
+      let rescued = "";
+      for (const ch of s) {
+        try { run.font.encodeText(ch); rescued += ch; }
+        catch { rescued += "?"; }
+      }
+      s = rescued;
+    }
+    cursor.page.drawText(s, { x: cx, y, font: run.font, size: opts.size, color: opts.color });
+    cx += run.font.widthOfTextAtSize(s, opts.size);
+  }
 }
 
 // WinAnsi covers 0x00–0xFF. For Unicode chars outside that range we either
@@ -160,20 +231,24 @@ const FALLBACKS: Record<string, string> = {};
     ["‘", "'"], ["’", "'"], ["“", '"'], ["”", '"'],
     ["•", "*"], ["↗", "->"], ["·", "-"],
     [" ", " "], [" ", " "], [" ", " "], [" ", " "], [" ", " "],
-    // Greek lowercase
-    ["α", "alpha"], ["β", "beta"], ["γ", "gamma"], ["δ", "delta"],
-    ["ε", "epsilon"], ["ζ", "zeta"], ["η", "eta"], ["θ", "theta"],
-    ["ι", "iota"], ["κ", "kappa"], ["λ", "lambda"], ["μ", "mu"],
-    ["ν", "nu"], ["ξ", "xi"], ["π", "pi"], ["ρ", "rho"],
-    ["σ", "sigma"], ["τ", "tau"], ["υ", "upsilon"], ["φ", "phi"],
-    ["χ", "chi"], ["ψ", "psi"], ["ω", "omega"],
-    // Greek uppercase
-    ["Α", "Alpha"], ["Β", "Beta"], ["Γ", "Gamma"], ["Δ", "Delta"],
-    ["Ε", "Epsilon"], ["Ζ", "Zeta"], ["Η", "Eta"], ["Θ", "Theta"],
-    ["Ι", "Iota"], ["Κ", "Kappa"], ["Λ", "Lambda"], ["Μ", "Mu"],
-    ["Ν", "Nu"], ["Ξ", "Xi"], ["Π", "Pi"], ["Ρ", "Rho"],
-    ["Σ", "Sigma"], ["Τ", "Tau"], ["Υ", "Upsilon"], ["Φ", "Phi"],
-    ["Χ", "Chi"], ["Ψ", "Psi"], ["Ω", "Omega"],
+    // Greek lowercase — transliterate to single-letter ASCII so math
+    // expressions like "∀ε > 0" stay readable (vs "∀epsilon > 0").
+    // The math typesetting path routes Greek through Symbol font and never
+    // hits this table; this is only used for Greek leaking into prose text.
+    ["α", "a"], ["β", "b"], ["γ", "g"], ["δ", "d"],
+    ["ε", "e"], ["ζ", "z"], ["η", "n"], ["θ", "t"],
+    ["ι", "i"], ["κ", "k"], ["λ", "l"], ["μ", "m"],
+    ["ν", "v"], ["ξ", "x"], ["π", "p"], ["ρ", "r"],
+    ["σ", "s"], ["τ", "t"], ["υ", "u"], ["φ", "f"],
+    ["χ", "c"], ["ψ", "y"], ["ω", "w"],
+    ["ϵ", "e"], ["ϱ", "r"],  // variants
+    // Greek uppercase — same one-letter convention.
+    ["Α", "A"], ["Β", "B"], ["Γ", "G"], ["Δ", "D"],
+    ["Ε", "E"], ["Ζ", "Z"], ["Η", "N"], ["Θ", "T"],
+    ["Ι", "I"], ["Κ", "K"], ["Λ", "L"], ["Μ", "M"],
+    ["Ν", "N"], ["Ξ", "X"], ["Π", "P"], ["Ρ", "R"],
+    ["Σ", "S"], ["Τ", "T"], ["Υ", "U"], ["Φ", "F"],
+    ["Χ", "C"], ["Ψ", "Y"], ["Ω", "W"],
     // Math symbols in prose text
     ["∫", "integral"], ["∑", "sum"], ["∏", "product"],
     ["∂", "d"], ["∞", "infinity"],
@@ -186,6 +261,80 @@ const FALLBACKS: Record<string, string> = {};
     ["ℝ", "R"], ["ℕ", "N"], ["ℤ", "Z"], ["ℚ", "Q"], ["ℂ", "C"],
     ["ℏ", "hbar"], ["ℓ", "l"],
     ["−", "-"], ["⋅", "*"],
+    // --- Extended coverage so prose-context math never falls through to "?".
+    // Kept conceptually in sync with MATH_FALLBACKS in math-render.ts; we
+    // favor readable transliteration here ("integral") rather than glyphs
+    // because Times-Roman can't draw math glyphs.
+    // Greek variant letters (Symbol-font draw path handles most; these are
+    // backup ASCII transliterations for fonts that can't reach Symbol).
+    ["ϵ", "e"], ["ϑ", "t"], ["ϰ", "k"], ["ϕ", "f"],
+    ["ϱ", "r"], ["ϖ", "p"], ["ς", "s"], ["ϒ", "U"],
+    // Primes / quotes
+    ["′", "'"], ["″", "''"], ["‴", "'''"], ["⁗", "''''"],
+    ["―", "-"],
+    // More invisible/format chars → drop
+    ["​", ""], ["‌", ""], ["‍", ""], ["﻿", ""],
+    ["⁡", ""], ["⁢", ""], ["⁣", ""], ["⁤", ""],
+    // Additional relations
+    ["≡", "==="], ["≃", "~="], ["≅", "~="],
+    ["≜", ":="], ["≝", ":="], ["≔", ":="],
+    ["∓", "-/+"], ["∕", "/"], ["∗", "*"], ["⋆", "*"], ["∘", "o"],
+    ["∝", "~"], ["∼", "~"],
+    // Operators on a circle/box
+    ["⊕", "(+)"], ["⊗", "(x)"], ["⊙", "(.)"],
+    ["⊖", "(-)"], ["⊘", "(/)"], ["⊛", "(*)"],
+    ["⊞", "[+]"], ["⊟", "[-]"], ["⊠", "[x]"], ["⊡", "[.]"],
+    // Big operators
+    ["∐", "coproduct"], ["∇", "grad"], ["∆", "delta"],
+    // Long arrows
+    ["⟶", "->"], ["⟵", "<-"], ["⟷", "<->"],
+    ["⟹", "=>"], ["⟸", "<="], ["⟺", "<=>"],
+    ["↦", "->"], ["⟼", "->"], ["↩", "<-"], ["↪", "->"],
+    ["⇄", "<->"], ["⇆", "<->"], ["⇌", "<->"], ["⇝", "~>"],
+    ["↑", "^"], ["↓", "v"], ["↕", "^v"],
+    ["⇑", "^^"], ["⇓", "vv"], ["⇕", "^^vv"], ["↘", "->"],
+    // Set / logic
+    ["∋", "owns"], ["⊆", "subseteq"], ["⊇", "supseteq"],
+    ["⊄", "not subset"], ["⊅", "not supset"],
+    ["∖", "minus"],
+    ["⊤", "T"], ["⊥", "_|_"], ["⟂", "_|_"],
+    ["∥", "||"], ["‖", "||"],
+    ["∧", "and"], ["∨", "or"], ["¬", "not"],
+    ["∀", "forall"], ["∃", "exists"], ["∅", "{}"],
+    ["∴", "therefore"], ["∵", "because"],
+    ["⊢", "|-"], ["⊨", "|="], ["⊣", "-|"],
+    // Roots / fences
+    ["∛", "cbrt"], ["∜", "4rt"],
+    ["⌊", "|_"], ["⌋", "_|"], ["⌈", "|~"], ["⌉", "~|"],
+    ["⟨", "<"], ["⟩", ">"], ["⟦", "[["], ["⟧", "]]"],
+    // Letter-like
+    ["ℙ", "P"], ["ℍ", "H"], ["ℒ", "L"], ["ℳ", "M"],
+    ["ℬ", "B"], ["ℰ", "E"], ["ℱ", "F"], ["ℋ", "H"], ["ℐ", "I"],
+    ["℘", "P"], ["ℵ", "aleph"], ["ℜ", "Re"], ["ℑ", "Im"],
+    // Superscripts (commonly typed inline)
+    ["⁰", "0"], ["¹", "1"], ["²", "2"], ["³", "3"], ["⁴", "4"],
+    ["⁵", "5"], ["⁶", "6"], ["⁷", "7"], ["⁸", "8"], ["⁹", "9"],
+    ["⁺", "+"], ["⁻", "-"], ["⁼", "="], ["⁽", "("], ["⁾", ")"],
+    ["ⁿ", "n"], ["ⁱ", "i"], ["ᵀ", "T"], ["ᵏ", "k"], ["ᵃ", "a"],
+    ["ᵇ", "b"], ["ᶜ", "c"], ["ᵈ", "d"], ["ᵉ", "e"], ["ᵍ", "g"],
+    ["ʰ", "h"], ["ʲ", "j"], ["ˡ", "l"], ["ᵐ", "m"], ["ᵒ", "o"],
+    ["ᵖ", "p"], ["ʳ", "r"], ["ˢ", "s"], ["ᵗ", "t"], ["ᵘ", "u"],
+    ["ʷ", "w"], ["ˣ", "x"], ["ʸ", "y"], ["ᶻ", "z"],
+    // Subscripts
+    ["₀", "0"], ["₁", "1"], ["₂", "2"], ["₃", "3"], ["₄", "4"],
+    ["₅", "5"], ["₆", "6"], ["₇", "7"], ["₈", "8"], ["₉", "9"],
+    ["₊", "+"], ["₋", "-"], ["₌", "="], ["₍", "("], ["₎", ")"],
+    ["ₐ", "a"], ["ₑ", "e"], ["ₕ", "h"], ["ᵢ", "i"], ["ⱼ", "j"],
+    ["ₖ", "k"], ["ₗ", "l"], ["ₘ", "m"], ["ₙ", "n"], ["ₒ", "o"],
+    ["ₚ", "p"], ["ᵣ", "r"], ["ₛ", "s"], ["ₜ", "t"], ["ᵤ", "u"],
+    ["ᵥ", "v"], ["ₓ", "x"],
+    // Misc
+    ["△", "/\\"], ["▽", "\\/"], ["□", "[]"], ["◊", "<>"],
+    ["≪", "<<"], ["≫", ">>"], ["⋘", "<<<"], ["⋙", ">>>"],
+    ["≺", "<"], ["≻", ">"], ["⪯", "<="], ["⪰", ">="],
+    ["⌀", "diam"], ["∖", "\\"],
+    ["⋯", "..."], ["⋮", ":"], ["⋱", "..."], ["⋰", "..."],
+    ["‾", "_"], ["∘", "o"], ["∵", "because"],
   ];
   for (const [k, v] of pairs) FALLBACKS[k] = v;
 }
