@@ -680,7 +680,12 @@ function halfBracketBox(
   kind: BracketKind,
   side: "left" | "right"
 ): Box {
-  const sideW = Math.max(4, fonts.size * 0.35);
+  // Braces need a wider bulge than square brackets to be visible. A 3pt-wide
+  // synth brace is invisible at typical font sizes — give curly braces ~60%
+  // of font size for the side width, but keep brackets and bars compact.
+  const sideW = kind === "brace"
+    ? Math.max(8, fonts.size * 0.6)
+    : Math.max(6, fonts.size * 0.5);
   const lineThickness = 0.6;
   const pad = 2;
   const ascent = inner.ascent + pad;
@@ -882,43 +887,48 @@ function drawSynthBracket(
       color,
     });
   }
+  // IMPORTANT: pdf-lib's drawSvgPath FLIPS THE Y AXIS internally (SVG
+  // Y-down → PDF Y-up). It calls translate(x, y) and scale(1, -1). So path
+  // coords must be in SVG convention (Y grows DOWN, origin at top-left
+  // relative to the path translate origin), and we pass an explicit (x, y)
+  // translate that places the path origin in PDF space. We use (0, yTop) as
+  // the translate target so the path's local origin is at the top, and
+  // local-Y goes from 0 down to `pathH` (= yTop - yBot).
   if (kind === "paren") {
-    // Round paren — bezier curve. Use SVG path with a single cubic.
-    // Curve from yTop to yBot, bulging outward (away from inner content).
-    // For "open" the bulge is to the LEFT; for "close" it's to the RIGHT.
-    const tipX = side === "open" ? x + w - 1 : x + 1;        // where the paren touches content
-    const bulgeX = side === "open" ? x + 1 : x + w - 1;      // outermost point of bulge
-    const midY = (yTop + yBot) / 2;
-    // Bezier handles pulled vertically so the curve looks like a true paren
-    // (not a chevron). Handle length = ~30% of total height.
-    const handleLen = (yTop - yBot) * 0.3;
-    // SVG path is in pdf-lib's coordinate system (Y goes up).
+    const pathH = yTop - yBot;
+    // Local coordinates: origin at (0, 0) = top of the path
+    // Local X: tipX/bulgeX are still in PDF X space (no flip on X)
+    const tipX = side === "open" ? x + w - 1 : x + 1;
+    const bulgeX = side === "open" ? x + 1 : x + w - 1;
+    const handleLen = pathH * 0.3;
+    // SVG path: M start C cp1 cp2 end. Y in path is "down from origin".
     const d =
-      `M ${tipX} ${yTop} ` +
-      `C ${bulgeX} ${yTop - handleLen}, ${bulgeX} ${yBot + handleLen}, ${tipX} ${yBot}`;
+      `M ${tipX} 0 ` +
+      `C ${bulgeX} ${handleLen}, ${bulgeX} ${pathH - handleLen}, ${tipX} ${pathH}`;
     page.drawSvgPath(d, {
+      x: 0,
+      y: yTop,
       borderColor: color,
       borderWidth: thickness,
     });
   }
   if (kind === "brace") {
-    // Curly brace — two cubic bezier halves meeting at a center pinch on the
-    // inside. The brace has the classic "{" shape: bulges OUT at top and
-    // bottom, with a small pointed pinch at the middle pointing IN.
-    const outerX = side === "open" ? x + 1 : x + w - 1;     // outer bulge
-    const innerX = side === "open" ? x + w - 1 : x + 1;     // inner pinch
+    const pathH = yTop - yBot;
+    const outerX = side === "open" ? x + 1 : x + w - 1;
+    const innerX = side === "open" ? x + w - 1 : x + 1;
     const midX = (outerX + innerX) / 2;
-    const midY = (yTop + yBot) / 2;
-    const handleLen = (yTop - yBot) * 0.25;
-    // Top half: from top-inner, curve out to middle-inner-with-pinch
+    const handleLen = pathH * 0.25;
+    const midLocal = pathH / 2;
+    // Top half: starts at top-inner, curves to mid-inner pinch
     const dTop =
-      `M ${innerX} ${yTop} ` +
-      `C ${outerX} ${yTop - handleLen}, ${midX} ${midY + handleLen * 0.6}, ${innerX} ${midY}`;
+      `M ${innerX} 0 ` +
+      `C ${outerX} ${handleLen}, ${midX} ${midLocal - handleLen * 0.6}, ${innerX} ${midLocal}`;
+    // Bottom half: from mid-inner, curves to bottom-inner
     const dBot =
-      `M ${innerX} ${midY} ` +
-      `C ${midX} ${midY - handleLen * 0.6}, ${outerX} ${yBot + handleLen}, ${innerX} ${yBot}`;
-    page.drawSvgPath(dTop, { borderColor: color, borderWidth: thickness });
-    page.drawSvgPath(dBot, { borderColor: color, borderWidth: thickness });
+      `M ${innerX} ${midLocal} ` +
+      `C ${midX} ${midLocal + handleLen * 0.6}, ${outerX} ${pathH - handleLen}, ${innerX} ${pathH}`;
+    page.drawSvgPath(dTop, { x: 0, y: yTop, borderColor: color, borderWidth: thickness });
+    page.drawSvgPath(dBot, { x: 0, y: yTop, borderColor: color, borderWidth: thickness });
   }
 }
 

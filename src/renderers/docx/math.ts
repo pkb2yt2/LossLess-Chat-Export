@@ -36,15 +36,47 @@ function stripMathDelimiters(tex: string): string {
 function texToMathML(tex: string, displayMode: boolean): string {
   tex = stripMathDelimiters(tex);
   try {
-    return temml.renderToString(tex, {
+    const raw = temml.renderToString(tex, {
       displayMode,
       strict: false,
       throwOnError: false,
       annotate: false,
     });
+    return sanitizeMathMLForOmml(raw);
   } catch {
     return `<math xmlns="http://www.w3.org/1998/Math/MathML"><mtext>${escapeXml(tex)}</mtext></math>`;
   }
+}
+
+// mathml2omml only handles a subset of MathML 3. Some elements Temml emits —
+// <mpadded>, <mphantom>, <menclose>, <merror>, <maction>, <mstyle> with
+// nonstandard attrs — make mathml2omml throw "Type not supported: X".
+// Strategy: flatten these wrappers to just their children. They're visual
+// hints (spacing, phantom width, highlight) that mathml2omml can't realize
+// anyway, so dropping the wrapper preserves the actual content.
+function sanitizeMathMLForOmml(mathml: string): string {
+  let out = mathml;
+  // Tags whose opening + closing are dropped, keeping the content between.
+  const flattenTags = ["mpadded", "mphantom", "menclose", "merror", "maction"];
+  for (const tag of flattenTags) {
+    // Drop <tag …>…</tag>, keep inner content
+    const openRe = new RegExp(`<${tag}\\b[^>]*>`, "g");
+    const closeRe = new RegExp(`</${tag}>`, "g");
+    out = out.replace(openRe, "").replace(closeRe, "");
+    // Also handle self-closing form
+    const selfRe = new RegExp(`<${tag}\\b[^>]*/>`, "g");
+    out = out.replace(selfRe, "");
+  }
+  // <mstyle> sometimes carries attributes mathml2omml chokes on. Strip the
+  // wrapper but keep children.
+  out = out.replace(/<mstyle\b[^>]*>/g, "").replace(/<\/mstyle>/g, "");
+  // <semantics> & <annotation> — keep <semantics> content but drop annotations.
+  out = out.replace(/<annotation\b[^>]*>[\s\S]*?<\/annotation>/g, "");
+  out = out.replace(/<annotation-xml\b[^>]*>[\s\S]*?<\/annotation-xml>/g, "");
+  out = out.replace(/<semantics\b[^>]*>/g, "").replace(/<\/semantics>/g, "");
+  // Empty <mrow></mrow> after flattening — harmless but cleaner to drop.
+  out = out.replace(/<mrow\s*\/>/g, "");
+  return out;
 }
 
 function escapeXml(s: string): string {
@@ -179,8 +211,12 @@ function texToOmmlString(tex: string, displayMode: boolean): string {
   let omml: string;
   try {
     omml = mml2omml(mathml);
-  } catch {
-    omml = `<m:oMath ${M_NS}><m:r><m:t>${escapeXml(tex)}</m:t></m:r></m:oMath>`;
+  } catch (err) {
+    if (typeof console !== "undefined") {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[Lossless] mml2omml failed (${msg.slice(0, 80)}); using text fallback for: ${tex.slice(0, 80)}`);
+    }
+    omml = `<m:oMath ${M_NS}><m:r><m:t xml:space="preserve">${escapeXml(tex)}</m:t></m:r></m:oMath>`;
   }
   omml = escapeUnsafeMtText(omml);
   omml = ensureMathNamespace(omml);
@@ -252,12 +288,13 @@ function subExprToInnerOmml(tex: string): string {
   const trimmed = tex.trim();
   if (!trimmed) return "";
   try {
-    const mathml = temml.renderToString(trimmed, {
+    const rawMathml = temml.renderToString(trimmed, {
       displayMode: false,
       strict: false,
       throwOnError: false,
       annotate: false,
     });
+    const mathml = sanitizeMathMLForOmml(rawMathml);
     let omml = mml2omml(mathml);
     omml = escapeUnsafeMtText(omml);
     // Extract everything between <m:oMath> and </m:oMath>; drop namespace decl.
