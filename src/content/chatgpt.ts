@@ -218,25 +218,49 @@ export async function buildConversation(): Promise<Conversation> {
   };
 }
 
-// Listen for AST requests — only from our own service worker.
-chrome.runtime.onMessage.addListener((msg: AstRequest, sender, sendResponse) => {
-  // Reject anything not originating from this extension. (Web pages cannot
-  // reach a content script's onMessage anyway, but this guards against future
-  // refactors where the listener might get re-wired.)
+// Listen for AST and raw-JSON requests — only from our own service worker.
+chrome.runtime.onMessage.addListener((msg: { kind?: string }, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
-  if (msg?.kind !== "ast-request") return false;
-  buildConversation()
-    .then(conversation => {
-      const resp: AstResponse = { kind: "ast-response", ok: true, conversation };
-      sendResponse(resp);
-    })
-    .catch((err: unknown) => {
-      const resp: AstError = {
-        kind: "ast-response",
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
-      sendResponse(resp);
-    });
-  return true; // async response
+
+  if (msg?.kind === "ast-request") {
+    buildConversation()
+      .then(conversation => {
+        sendResponse({ kind: "ast-response", ok: true, conversation });
+      })
+      .catch((err: unknown) => {
+        sendResponse({
+          kind: "ast-response",
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    return true;
+  }
+
+  if (msg?.kind === "raw-json-request") {
+    (async () => {
+      const id = getConversationIdFromUrl();
+      if (!id) throw new Error("Open a ChatGPT conversation first (URL must include /c/...).");
+      const data = await fetchConversation(id);
+      return { id, data };
+    })()
+      .then(({ id, data }) => {
+        sendResponse({
+          kind: "raw-json-response",
+          ok: true,
+          json: JSON.stringify(data, null, 2),
+          conversationId: id,
+        });
+      })
+      .catch((err: unknown) => {
+        sendResponse({
+          kind: "raw-json-response",
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    return true;
+  }
+
+  return false;
 });

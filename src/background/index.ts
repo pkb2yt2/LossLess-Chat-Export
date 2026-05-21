@@ -53,6 +53,8 @@ interface JobState {
   filename?: string;
   error?: string;
   startedAt?: number;
+  summary?: JobUpdate["summary"];
+  step?: JobUpdate["step"];
 }
 
 let job: JobState = { stage: "idle", progress: 0 };
@@ -69,6 +71,8 @@ function snapshot(): JobUpdate {
     error: job.error,
     startedAt: job.startedAt,
     etaSeconds: computeEta(),
+    summary: job.summary,
+    step: job.step,
   };
 }
 
@@ -82,7 +86,11 @@ function computeEta(): number | undefined {
 }
 
 function setStage(stage: JobStage, progress: number, extra: Partial<JobState> = {}) {
-  job = { ...job, stage, progress, ...extra };
+  // Merge `step` shallowly so partial updates (e.g. only messageIndex) don't
+  // erase fields the renderer already reported (e.g. pageIndex).
+  const mergedStep =
+    extra.step !== undefined ? { ...(job.step ?? {}), ...extra.step } : job.step;
+  job = { ...job, stage, progress, ...extra, step: mergedStep };
   broadcast();
 }
 
@@ -118,6 +126,8 @@ async function callOffscreenRenderer(
   conv: Conversation,
   format: ExportRequest["format"],
   totalUnits: number,
+  totalMessages: number,
+  estPages: number,
   languages: string[],
   jobId: string
 ): Promise<{ blobUrl: string; mime: string; size: number }> {
@@ -127,6 +137,8 @@ async function callOffscreenRenderer(
     format,
     conversation: conv,
     totalUnits,
+    totalMessages,
+    estPages,
     languages,
     jobId,
   };
@@ -261,12 +273,58 @@ async function runExport(req: ExportRequest): Promise<void> {
   const startedAt = Date.now();
   const jobId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   currentJobId = jobId;
-  job = { stage: "fetching", progress: 0, format: req.format, startedAt };
+  job = {
+    stage: "fetching",
+    progress: 0,
+    format: req.format,
+    startedAt,
+    summary: undefined,
+    step: undefined,
+  };
   broadcast();
   try {
     const tab = await getActiveTab();
     if (!tab.id) throw new Error("Active tab has no id.");
     if (!isChatGPTUrl(tab.url)) throw new Error("Open a ChatGPT conversation tab first.");
+
+    // Short-circuit: raw JSON export goes straight from content script to disk.
+    // No AST parsing, no rendering — just the bytes ChatGPT's API returned.
+    // Service workers don't have URL.createObjectURL, so we have the offscreen
+    // doc create the blob URL on our behalf (it has full DOM/Blob APIs).
+    if (req.format === "raw-json") {
+      setStage("fetching", 0.4);
+      const rawResp = await chrome.tabs.sendMessage(tab.id, { kind: "raw-json-request" }) as
+        | { kind: "raw-json-response"; ok: true; json: string; conversationId: string }
+        | { kind: "raw-json-response"; ok: false; error: string };
+      if (!rawResp || rawResp.kind !== "raw-json-response" || !rawResp.ok) {
+        throw new Error(
+          rawResp && rawResp.kind === "raw-json-response" && !rawResp.ok
+            ? rawResp.error
+            : "No response from content script."
+        );
+      }
+      const filename = `chatgpt-${rawResp.conversationId.slice(0, 8)}.json`;
+      setStage("saving", RENDER_END, { filename });
+      // Ask the offscreen doc to wrap our string in a blob URL.
+      await ensureOffscreenDocument();
+      const blobResp = (await chrome.runtime.sendMessage({
+        kind: "offscreen-make-blob-url",
+        text: rawResp.json,
+        mime: "application/json",
+      })) as { kind: "offscreen-make-blob-url-response"; ok: true; blobUrl: string } | undefined;
+      if (!blobResp || !blobResp.ok) {
+        throw new Error("Could not create blob URL in offscreen document.");
+      }
+      blobUrl = blobResp.blobUrl;
+      await chrome.downloads.download({
+        url: blobUrl,
+        filename,
+        saveAs: true,
+        conflictAction: "uniquify",
+      });
+      setStage("done", 1, { filename });
+      return;
+    }
 
     setStage("fetching", 0.03);
     const conv = await requestAst(tab.id);
@@ -283,7 +341,9 @@ async function runExport(req: ExportRequest): Promise<void> {
     const langs = languagesInConversation(conv);
     console.log("[Lossless] export", {
       finalFilename: filename,
-      messages: conv.messages.length,
+      messages: work.messages,
+      headings: work.headings,
+      estPages: work.estPages,
       blocks: work.blocks,
       codeBytes: work.codeBytes,
       mathCount: work.mathCount,
@@ -291,8 +351,27 @@ async function runExport(req: ExportRequest): Promise<void> {
       languages: langs,
     });
 
-    setStage("rendering", FETCH_END, { filename });
-    const offscreen = await callOffscreenRenderer(conv, req.format, work.totalUnits, langs, jobId);
+    // Broadcast the up-front summary so the popup can show
+    // "42 messages · 17 headings · ~28 pages" before render even starts.
+    const summary = {
+      messages: work.messages,
+      headings: work.headings,
+      estPages: work.estPages,
+    };
+    setStage("rendering", FETCH_END, {
+      filename,
+      summary,
+      step: { totalMessages: work.messages, totalPages: work.estPages },
+    });
+    const offscreen = await callOffscreenRenderer(
+      conv,
+      req.format,
+      work.totalUnits,
+      work.messages,
+      work.estPages,
+      langs,
+      jobId
+    );
     blobUrl = offscreen.blobUrl;
 
     setStage("saving", RENDER_END, { filename });
@@ -321,8 +400,24 @@ chrome.runtime.onMessage.addListener((msg: OffscreenProgress, sender) => {
   if (renderTotalUnits <= 0) return false;
   const renderFrac = Math.min(1, Math.max(0, msg.completedUnits / renderTotalUnits));
   const mapped = FETCH_END + renderFrac * (RENDER_END - FETCH_END);
-  // Never roll backwards.
-  if (mapped > job.progress) setStage("rendering", mapped, { filename: job.filename });
+
+  // Build a step delta from whatever fields the renderer reported.
+  const stepDelta: NonNullable<JobUpdate["step"]> = {};
+  if (msg.messageIndex !== undefined) stepDelta.messageIndex = msg.messageIndex;
+  if (msg.totalMessages !== undefined) stepDelta.totalMessages = msg.totalMessages;
+  if (msg.currentRole !== undefined) stepDelta.currentRole = msg.currentRole;
+  if (msg.pageIndex !== undefined) stepDelta.pageIndex = msg.pageIndex;
+  if (msg.totalPages !== undefined) stepDelta.totalPages = msg.totalPages;
+  const hasStep = Object.keys(stepDelta).length > 0;
+
+  // Always forward step deltas, even if progress hasn't moved enough to
+  // re-broadcast otherwise (e.g. a new page started but the unit count is
+  // unchanged this tick).
+  if (mapped > job.progress) {
+    setStage("rendering", mapped, hasStep ? { filename: job.filename, step: stepDelta } : { filename: job.filename });
+  } else if (hasStep) {
+    setStage("rendering", job.progress, { filename: job.filename, step: stepDelta });
+  }
   return false;
 });
 
@@ -352,10 +447,20 @@ async function closeOffscreenIfAny() {
     if (has) await chrome.offscreen.closeDocument();
   } catch { /* ignore */ }
 }
-chrome.runtime.onInstalled.addListener(() => { void closeOffscreenIfAny(); });
-chrome.runtime.onStartup.addListener(() => { void closeOffscreenIfAny(); });
-// Also close on every SW activation (file change → SW reload):
-void closeOffscreenIfAny();
+
+// Eagerly warm: close any stale offscreen doc, then create a fresh one so it
+// preloads Shiki, Temml, and other heavy modules BEFORE the user clicks Export.
+// Result: the very first export is fast instead of paying ~1s of module load.
+async function recycleOffscreenForWarmup() {
+  await closeOffscreenIfAny();
+  try {
+    await ensureOffscreenDocument();
+  } catch { /* offscreen creation has its own retry path */ }
+}
+chrome.runtime.onInstalled.addListener(() => { void recycleOffscreenForWarmup(); });
+chrome.runtime.onStartup.addListener(() => { void recycleOffscreenForWarmup(); });
+// Also recycle on every SW activation (file change → SW reload):
+void recycleOffscreenForWarmup();
 
 chrome.runtime.onConnect.addListener(port => {
   if (port.sender?.id !== chrome.runtime.id) {

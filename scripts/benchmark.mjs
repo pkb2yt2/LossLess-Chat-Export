@@ -144,10 +144,20 @@ function tableToMd(table) {
   return "\n\n" + out.join("\n") + "\n\n";
 }
 
-const userBody = doc.querySelector(`[data-message-author-role="user"]`);
-const assistantBody = doc.querySelector(`[data-message-author-role="assistant"]`);
-const userMd = userBody ? walkBlocks(userBody) : "";
-const assistantMd = assistantBody ? walkBlocks(assistantBody) : "";
+// Collect ALL messages (chat may have many turns)
+const messageEls = Array.from(doc.querySelectorAll(`[data-message-author-role]`));
+const userMds = [];
+const assistantMds = [];
+for (const el of messageEls) {
+  const role = el.getAttribute("data-message-author-role");
+  const md = walkBlocks(el);
+  if (!md.trim()) continue;
+  if (role === "user") userMds.push(md);
+  else if (role === "assistant") assistantMds.push(md);
+}
+const userMd = userMds.join("\n\n");
+const assistantMd = assistantMds.join("\n\n");
+console.log(`  message turns: ${messageEls.length} (${userMds.length} user, ${assistantMds.length} assistant)`);
 t("DOM → markdown extraction", stamp() - mark); mark = stamp();
 
 console.log(`  user markdown: ${(userMd.length / 1024).toFixed(1)} KB`);

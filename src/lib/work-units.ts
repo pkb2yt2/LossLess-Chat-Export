@@ -19,27 +19,70 @@ export interface WorkBreakdown {
   blocks: number;       // raw block count for telemetry
   codeBytes: number;    // sum of code-block source lengths (drives shiki load)
   mathCount: number;    // count of math blocks
+  messages: number;     // total messages (drives "Message X of Y")
+  headings: number;     // total heading blocks (any level)
+  estPages: number;     // pre-render page estimate; replaced by real count for PDF
 }
+
+// Calibrated against real PDF exports: roughly 30 work units fit on an A4 page
+// of mixed prose+code+math content. Off by ±20% on extreme docs (all-code or
+// all-paragraph), which is fine for an up-front estimate.
+const UNITS_PER_PAGE = 30;
 
 export function measureConversation(conv: Conversation): WorkBreakdown {
   let units = 1; // small constant for header/metadata rendering
   let blocks = 0;
   let codeBytes = 0;
   let mathCount = 0;
+  let headings = 0;
   for (const message of conv.messages) {
     units += 1.5; // role heading + spacing
     for (const block of message.blocks) {
       const w = measureBlock(block);
-      units += w.units;
+      units += w.totalUnits;
       blocks += w.blocks;
       codeBytes += w.codeBytes;
       mathCount += w.mathCount;
+      headings += countHeadings(block);
     }
   }
-  return { totalUnits: Math.max(1, units), blocks, codeBytes, mathCount };
+  const totalUnits = Math.max(1, units);
+  return {
+    totalUnits,
+    blocks,
+    codeBytes,
+    mathCount,
+    messages: conv.messages.length,
+    headings,
+    estPages: Math.max(1, Math.ceil(totalUnits / UNITS_PER_PAGE)),
+  };
 }
 
-function measureBlock(b: Block): WorkBreakdown {
+function countHeadings(b: Block): number {
+  switch (b.type) {
+    case "heading": return 1;
+    case "list": {
+      let n = 0;
+      for (const item of b.items) for (const c of item.children) n += countHeadings(c);
+      return n;
+    }
+    case "blockquote": {
+      let n = 0;
+      for (const c of b.children) n += countHeadings(c);
+      return n;
+    }
+    default: return 0;
+  }
+}
+
+interface BlockMeasure {
+  totalUnits: number;
+  blocks: number;
+  codeBytes: number;
+  mathCount: number;
+}
+
+function measureBlock(b: Block): BlockMeasure {
   switch (b.type) {
     case "paragraph":
       return { totalUnits: 1, blocks: 1, codeBytes: 0, mathCount: 0 };

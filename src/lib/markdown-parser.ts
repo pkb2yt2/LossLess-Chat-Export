@@ -273,7 +273,27 @@ export function parseInline(src: string): Inline[] {
     }
   };
 
+  // Precomputed: lookup table for "interesting" chars (anything that might
+  // start formatting). Lets us skip whole runs of plain text in O(1) per char.
+  const SPECIAL = new Uint8Array(128);
+  for (const c of "\\$`*_~![]\n") SPECIAL[c.charCodeAt(0)] = 1;
+
   while (i < src.length) {
+    // Fast-path: skip ahead while chars are "plain" (not in SPECIAL set).
+    // For typical paragraphs that's tens or hundreds of chars per skip.
+    let j = i;
+    const len = src.length;
+    while (j < len) {
+      const code = src.charCodeAt(j);
+      if (code < 128 && SPECIAL[code]) break;
+      j++;
+    }
+    if (j > i) {
+      buf += src.slice(i, j);
+      i = j;
+      if (i >= len) break;
+    }
+
     const ch = src[i];
 
     // Hard line break: two spaces + newline, or backslash + newline

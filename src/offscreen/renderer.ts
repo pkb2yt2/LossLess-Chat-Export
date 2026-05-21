@@ -35,8 +35,20 @@ interface OffscreenRenderRequest {
   format: "markdown" | "docx" | "pdf";
   conversation: import("../ast/types").Conversation;
   totalUnits: number;
+  totalMessages: number;
+  estPages: number;
   languages?: string[];
   jobId: string;
+}
+
+// Step delta the renderers emit alongside unit progress. All fields optional;
+// the host stamps `kind`/`jobId` and forwards to the SW.
+export interface StepDelta {
+  messageIndex?: number;
+  totalMessages?: number;
+  currentRole?: string;
+  pageIndex?: number;
+  totalPages?: number;
 }
 
 interface RenderResponseOk {
@@ -59,12 +71,17 @@ interface RevokeRequest {
 }
 
 type ProgressCallback = (completedUnits: number) => void;
+type StepCallback = (delta: StepDelta) => void;
 
-function makeProgressEmitter(jobId: string): ProgressCallback {
-  // Cap the emit rate so we never flood the SW message queue.
+// Combined emitter: keeps the latest unit count and the latest step state,
+// so per-unit and per-step messages can be sent independently without losing
+// each other. Per-unit calls are rate-limited; per-step calls always go through.
+function makeEmitters(jobId: string): { onProgress: ProgressCallback; onStep: StepCallback } {
+  let lastCompleted = 0;
   let lastSent = 0;
   let lastSendTime = 0;
-  return (completedUnits: number) => {
+  const onProgress: ProgressCallback = (completedUnits) => {
+    lastCompleted = completedUnits;
     const now = Date.now();
     if (completedUnits - lastSent < 0.5 && now - lastSendTime < 80) return;
     lastSent = completedUnits;
@@ -73,12 +90,35 @@ function makeProgressEmitter(jobId: string): ProgressCallback {
       .sendMessage({ kind: "offscreen-progress", jobId, completedUnits })
       .catch(() => { /* ignore — SW may be busy */ });
   };
+  const onStep: StepCallback = (delta) => {
+    chrome.runtime
+      .sendMessage({
+        kind: "offscreen-progress",
+        jobId,
+        completedUnits: lastCompleted,
+        ...delta,
+      })
+      .catch(() => { /* ignore */ });
+  };
+  return { onProgress, onStep };
 }
 
 async function buildBytes(req: OffscreenRenderRequest): Promise<{ bytes: Uint8Array; mime: string }> {
-  const onProgress = makeProgressEmitter(req.jobId);
+  const { onProgress, onStep } = makeEmitters(req.jobId);
+  // Send the initial step state so the popup can show totals immediately,
+  // even before the first message is rendered.
+  onStep({ totalMessages: req.totalMessages, totalPages: req.estPages });
   switch (req.format) {
     case "markdown": {
+      // Markdown is serialized in one pass; emit per-message steps synthetically
+      // so the popup still shows "Message X of Y".
+      for (let i = 0; i < req.conversation.messages.length; i++) {
+        onStep({
+          messageIndex: i,
+          totalMessages: req.totalMessages,
+          currentRole: roleLabel(req.conversation.messages[i].role),
+        });
+      }
       const md = renderMarkdown(req.conversation);
       onProgress(req.totalUnits);
       return { bytes: new TextEncoder().encode(md), mime: "text/markdown" };
@@ -87,7 +127,10 @@ async function buildBytes(req: OffscreenRenderRequest): Promise<{ bytes: Uint8Ar
       const { renderDocx } = await import("../renderers/docx");
       const bytes = await renderDocx(req.conversation, {
         onProgress,
+        onStep,
         totalUnits: req.totalUnits,
+        totalMessages: req.totalMessages,
+        estPages: req.estPages,
         languages: req.languages,
       });
       return {
@@ -99,11 +142,23 @@ async function buildBytes(req: OffscreenRenderRequest): Promise<{ bytes: Uint8Ar
       const { renderPdf } = await import("../renderers/pdf");
       const bytes = await renderPdf(req.conversation, {
         onProgress,
+        onStep,
         totalUnits: req.totalUnits,
+        totalMessages: req.totalMessages,
+        estPages: req.estPages,
         languages: req.languages,
       });
       return { bytes, mime: "application/pdf" };
     }
+  }
+}
+
+function roleLabel(role: import("../ast/types").Role): string {
+  switch (role) {
+    case "user": return "User";
+    case "assistant": return "Assistant";
+    case "tool": return "Tool";
+    case "system": return "System";
   }
 }
 
@@ -131,16 +186,41 @@ async function handle(req: OffscreenRenderRequest): Promise<RenderResponseOk | R
   }
 }
 
+interface MakeBlobUrlRequest {
+  kind: "offscreen-make-blob-url";
+  text: string;
+  mime: string;
+}
+
 chrome.runtime.onMessage.addListener(
-  (msg: OffscreenRenderRequest | RevokeRequest, sender, sendResponse) => {
+  (
+    msg: OffscreenRenderRequest | RevokeRequest | MakeBlobUrlRequest | { kind?: string },
+    sender,
+    sendResponse
+  ) => {
     if (sender.id !== chrome.runtime.id) return false;
-    if (msg?.kind === "offscreen-render") {
-      handle(msg).then(sendResponse);
+    if (msg && (msg as { kind?: string }).kind === "offscreen-render") {
+      handle(msg as OffscreenRenderRequest).then(sendResponse);
       return true;
     }
-    if (msg?.kind === "offscreen-revoke") {
-      try { URL.revokeObjectURL(msg.blobUrl); } catch { /* ignore */ }
+    if (msg && (msg as { kind?: string }).kind === "offscreen-revoke") {
+      try { URL.revokeObjectURL((msg as RevokeRequest).blobUrl); } catch { /* ignore */ }
       sendResponse({ ok: true });
+      return false;
+    }
+    if (msg && (msg as { kind?: string }).kind === "offscreen-make-blob-url") {
+      try {
+        const m = msg as MakeBlobUrlRequest;
+        const blob = new Blob([m.text], { type: m.mime || "application/octet-stream" });
+        const blobUrl = URL.createObjectURL(blob);
+        sendResponse({ kind: "offscreen-make-blob-url-response", ok: true, blobUrl });
+      } catch (err) {
+        sendResponse({
+          kind: "offscreen-make-blob-url-response",
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
       return false;
     }
     return false;

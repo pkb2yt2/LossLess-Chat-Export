@@ -35,7 +35,16 @@ import { codeBlockToParagraphsSync, pretokenizeCodeBlocks } from "./code";
 
 export interface RenderOptions {
   onProgress?: (completedUnits: number) => void;
+  onStep?: (delta: {
+    messageIndex?: number;
+    totalMessages?: number;
+    currentRole?: string;
+    pageIndex?: number;
+    totalPages?: number;
+  }) => void;
   totalUnits?: number;
+  totalMessages?: number;
+  estPages?: number;
   languages?: string[];
 }
 
@@ -47,6 +56,27 @@ function* iterCodeBlocks(blocks: Block[]): Generator<Block & { type: "code" }> {
     } else if (b.type === "blockquote") {
       yield* iterCodeBlocks(b.children);
     }
+  }
+}
+
+function walkMath(blocks: Block[], visit: (tex: string, displayMode: boolean) => void): void {
+  for (const b of blocks) {
+    if (b.type === "math") visit(b.tex, true);
+    else if (b.type === "paragraph") walkInlineMath(b.children, visit);
+    else if (b.type === "heading") walkInlineMath(b.children, visit);
+    else if (b.type === "list") { for (const it of b.items) walkMath(it.children, visit); }
+    else if (b.type === "blockquote") walkMath(b.children, visit);
+    else if (b.type === "table") {
+      for (const c of b.header) walkInlineMath(c.children, visit);
+      for (const row of b.rows) for (const c of row) walkInlineMath(c.children, visit);
+    }
+  }
+}
+
+function walkInlineMath(inlines: Inline[], visit: (tex: string, displayMode: boolean) => void): void {
+  for (const n of inlines) {
+    if (n.type === "math-inline") visit(n.tex, false);
+    else if ("children" in n) walkInlineMath(n.children, visit);
   }
 }
 
@@ -90,6 +120,9 @@ export async function renderDocx(
   opts: RenderOptions = {}
 ): Promise<Uint8Array> {
   const onProgress = opts.onProgress ?? (() => {});
+  const onStep = opts.onStep ?? (() => {});
+  const totalMessages = opts.totalMessages ?? conv.messages.length;
+  const estPages = opts.estPages ?? 1;
   const totalUnits = opts.totalUnits ?? 1;
   let completed = 0;
   let unitsSinceYield = 0;
@@ -111,6 +144,19 @@ export async function renderDocx(
   for (const m of conv.messages) for (const c of iterCodeBlocks(m.blocks)) allCode.push(c);
   const codeTokens = await pretokenizeCodeBlocks(allCode);
   currentCodeTokens = codeTokens as unknown as Map<Block & { type: "code" }, unknown>;
+
+  // Pre-warm math conversion cache (LaTeX → OMML). Each unique equation runs
+  // through Temml + mathml2omml exactly once up front; draw-time calls become
+  // hash lookups via the cache inside math.ts.
+  const seenMath = new Set<string>();
+  for (const m of conv.messages) {
+    walkMath(m.blocks, (tex, displayMode) => {
+      const key = `${displayMode ? "D" : "I"}:${tex}`;
+      if (seenMath.has(key)) return;
+      seenMath.add(key);
+      try { texToOmmlComponent(tex, displayMode); } catch { /* cached as fallback */ }
+    });
+  }
 
   const children: Array<Paragraph | Table> = [];
 
@@ -162,7 +208,16 @@ export async function renderDocx(
   }
   children.push(new Paragraph({ children: [new TextRun(" ")] }));
 
-  for (const message of conv.messages) {
+  for (let mi = 0; mi < conv.messages.length; mi++) {
+    const message = conv.messages[mi];
+    // DOCX paginates inside Word, not in our process — we can only report
+    // the up-front page estimate. Per-message status is still meaningful.
+    onStep({
+      messageIndex: mi,
+      totalMessages,
+      currentRole: roleLabel(message.role),
+      totalPages: estPages,
+    });
     children.push(
       new Paragraph({
         heading: HeadingLevel.HEADING_2,
