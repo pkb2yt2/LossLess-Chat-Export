@@ -105,6 +105,10 @@ function makeEmitters(jobId: string): { onProgress: ProgressCallback; onStep: St
 
 async function buildBytes(req: OffscreenRenderRequest): Promise<{ bytes: Uint8Array; mime: string }> {
   const { onProgress, onStep } = makeEmitters(req.jobId);
+  // Adapters ship image payloads as base64 strings (chrome.runtime.sendMessage
+  // JSON-serializes, which corrupts Uint8Array). Decode in-place once here
+  // so renderers can treat block.bytes as authoritative.
+  hydrateImageBytes(req.conversation);
   // Send the initial step state so the popup can show totals immediately,
   // even before the first message is rendered.
   onStep({ totalMessages: req.totalMessages, totalPages: req.estPages });
@@ -151,6 +155,36 @@ async function buildBytes(req: OffscreenRenderRequest): Promise<{ bytes: Uint8Ar
       return { bytes, mime: "application/pdf" };
     }
   }
+}
+
+// Walk every block (recursing into lists/blockquotes) and decode base64 image
+// payloads into Uint8Array so the renderers can embed them directly.
+function hydrateImageBytes(conv: import("../ast/types").Conversation): void {
+  const walk = (blocks: import("../ast/types").Block[]): void => {
+    for (const b of blocks) {
+      if (b.type === "image" && b.bytesB64 && !b.bytes) {
+        try {
+          b.bytes = b64ToBytes(b.bytesB64);
+        } catch {
+          // Bad encoding — leave bytes unset; renderer falls back to placeholder.
+        }
+        // Drop the now-redundant base64 to save memory.
+        delete b.bytesB64;
+      } else if (b.type === "list") {
+        for (const item of b.items) walk(item.children);
+      } else if (b.type === "blockquote") {
+        walk(b.children);
+      }
+    }
+  };
+  for (const m of conv.messages) walk(m.blocks);
+}
+
+function b64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
 function roleLabel(role: import("../ast/types").Role): string {

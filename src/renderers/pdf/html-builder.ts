@@ -13,22 +13,27 @@ import type {
 } from "../../ast/types";
 import katex from "katex";
 import katexCss from "katex/dist/katex.min.css?raw";
-import { createHighlighter, type Highlighter } from "shiki";
+import { bundledLanguages, createHighlighter, type Highlighter } from "shiki";
 
 let highlighterPromise: Promise<Highlighter> | null = null;
 
 async function getHighlighter(langs: string[]): Promise<Highlighter> {
+  const supported = langs.filter(l => l in bundledLanguages);
   if (!highlighterPromise) {
     highlighterPromise = createHighlighter({
       themes: ["github-light"],
-      langs: langs.length ? (langs as never[]) : (["text"] as never[]),
+      langs: supported.length ? (supported as never[]) : (["text"] as never[]),
     });
   }
   const hl = await highlighterPromise;
   const loaded = new Set(hl.getLoadedLanguages());
-  const need = langs.filter(l => !loaded.has(l as never));
-  if (need.length) {
-    await hl.loadLanguage(...(need as never[]));
+  const need = supported.filter(l => !loaded.has(l as never));
+  for (const l of need) {
+    try {
+      await hl.loadLanguage(l as never);
+    } catch {
+      // Unbundled or malformed grammar — code block will fall back to plain <pre>.
+    }
   }
   return hl;
 }
@@ -97,6 +102,9 @@ function blockToHtml(b: Block, highlighter: Highlighter): string {
     }
     case "code": {
       const lang = normalizeLang(b.lang);
+      if (!(lang in bundledLanguages)) {
+        return `<pre><code>${escapeHtml(b.source)}</code></pre>`;
+      }
       try {
         const html = highlighter.codeToHtml(b.source, {
           lang: lang as never,

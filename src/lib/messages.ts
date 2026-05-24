@@ -91,6 +91,8 @@ export interface JobUpdate {
     currentRole?: string;
     pageIndex?: number;      // 0-based — UI shows pageIndex+1
     totalPages?: number;     // real for PDF, estimate for DOCX/Markdown
+    // During FETCHING stage:
+    fetchLabel?: string;     // "Auth…", "Downloading… 1.2 MB", "Parsing", "Walking 47/230"
   };
 }
 
@@ -101,6 +103,20 @@ export interface ExportRequest {
 
 export interface AstRequest {
   kind: "ast-request";
+}
+
+// Streamed by the content script during a slow ast-request so the popup can
+// show a live bar instead of staring at "Reading conversation…" for 30s.
+// Sent fire-and-forget via chrome.runtime.sendMessage; the SW listens and
+// translates to job-update progress in the [0, 0.10] fetch window.
+export interface AstProgress {
+  kind: "ast-progress";
+  phase: "auth" | "fetch" | "parse" | "walk";
+  // Optional progress within the phase. If both set, completed/total drive a
+  // smooth bar; otherwise the label just changes.
+  completed?: number;
+  total?: number;
+  label?: string;
 }
 
 export interface AstResponse {

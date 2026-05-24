@@ -19,7 +19,8 @@
 
   const stageLabel = $derived.by(() => {
     switch (job.stage) {
-      case "fetching": return "Reading conversation…";
+      case "fetching":
+        return job.step?.fetchLabel || "Reading conversation…";
       case "rendering": return renderingLabel();
       case "saving": return "Saving…";
       case "done": return `Saved${job.filename ? `: ${job.filename}` : ""}`;

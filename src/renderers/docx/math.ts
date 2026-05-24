@@ -20,15 +20,19 @@ import {
 } from "docx";
 import { xml2js } from "xml-js";
 
+// Zero-width / invisible chars that .trim() doesn't remove but that defeat
+// startsWith("$") and also make Temml report "position 2" errors.
+const INVISIBLE_TRIM_RE = /^[​‌‍﻿⁠ \s]+|[​‌‍﻿⁠ \s]+$/g;
+
 function stripMathDelimiters(tex: string): string {
-  let s = tex.trim();
+  let s = tex.replace(INVISIBLE_TRIM_RE, "");
   let changed = true;
   while (changed) {
     changed = false;
-    if (s.startsWith("\\(") && s.endsWith("\\)")) { s = s.slice(2, -2).trim(); changed = true; }
-    else if (s.startsWith("\\[") && s.endsWith("\\]")) { s = s.slice(2, -2).trim(); changed = true; }
-    else if (s.startsWith("$$") && s.endsWith("$$") && s.length >= 4) { s = s.slice(2, -2).trim(); changed = true; }
-    else if (s.startsWith("$") && s.endsWith("$") && s.length >= 2) { s = s.slice(1, -1).trim(); changed = true; }
+    if (s.startsWith("\\(") && s.endsWith("\\)")) { s = s.slice(2, -2).replace(INVISIBLE_TRIM_RE, ""); changed = true; }
+    else if (s.startsWith("\\[") && s.endsWith("\\]")) { s = s.slice(2, -2).replace(INVISIBLE_TRIM_RE, ""); changed = true; }
+    else if (s.startsWith("$$") && s.endsWith("$$") && s.length >= 4) { s = s.slice(2, -2).replace(INVISIBLE_TRIM_RE, ""); changed = true; }
+    else if (s.startsWith("$") && s.endsWith("$") && s.length >= 2) { s = s.slice(1, -1).replace(INVISIBLE_TRIM_RE, ""); changed = true; }
   }
   return s;
 }
@@ -285,7 +289,7 @@ function assembleWithEnv(
 // (just <m:oMath>...</m:oMath> inner content, namespace stripped). On
 // failure, returns text-fallback OMML for that sub-expression.
 function subExprToInnerOmml(tex: string): string {
-  const trimmed = tex.trim();
+  const trimmed = stripMathDelimiters(tex);
   if (!trimmed) return "";
   try {
     const rawMathml = temml.renderToString(trimmed, {

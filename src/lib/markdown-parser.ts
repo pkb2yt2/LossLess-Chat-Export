@@ -188,7 +188,7 @@ function tryParseTable(lines: string[], i: number): { block: TableBlock; nextInd
     }
     // (c) Bare LaTeX
     if (looksLikeLatex(c)) {
-      return [{ type: "math-inline", tex: c }];
+      return [{ type: "math-inline", tex: stripMathDelimiters(c) }];
     }
     // Otherwise fall through to normal inline parsing (handles $...$).
     return parseInline(c);
@@ -368,7 +368,7 @@ export function parseInline(src: string): Inline[] {
         // ChatGPT often wraps math in backticks instead of $...$ — auto-detect
         // LaTeX-looking content and route to math-inline.
         if (looksLikeLatex(code)) {
-          out.push({ type: "math-inline", tex: code });
+          out.push({ type: "math-inline", tex: stripMathDelimiters(code) });
         } else {
           out.push({ type: "code", value: code });
         }
@@ -469,6 +469,30 @@ export function parseInline(src: string): Inline[] {
 // Heuristic: is this code-span content actually LaTeX that ChatGPT wrapped
 // in backticks by mistake? Conservative — we want true negatives on legitimate
 // code (paths like C:\Users\foo, regex \d+, escapes \n\t).
+// Strip math delimiters the user may have included inside a backticked or
+// table-cell math span: `$...$`, `\(...\)`, `\[...\]`, `$$...$$`. Temml errors
+// on a leading `$` because `$` is not a valid token in math mode.
+// Trims leading zero-width chars too (ZWSP/ZWNJ/ZWJ/BOM/NBSP) which .trim()
+// misses but which still defeat startsWith("$") matching.
+const INVISIBLE_TRIM_RE = /^[​‌‍﻿⁠ \s]+|[​‌‍﻿⁠ \s]+$/g;
+
+function stripMathDelimiters(s: string): string {
+  let t = s.replace(INVISIBLE_TRIM_RE, "");
+  if (t.startsWith("$$") && t.endsWith("$$") && t.length >= 4) {
+    return t.slice(2, -2).replace(INVISIBLE_TRIM_RE, "");
+  }
+  if (t.startsWith("$") && t.endsWith("$") && t.length >= 2) {
+    return t.slice(1, -1).replace(INVISIBLE_TRIM_RE, "");
+  }
+  if (t.startsWith("\\(") && t.endsWith("\\)") && t.length >= 4) {
+    return t.slice(2, -2).replace(INVISIBLE_TRIM_RE, "");
+  }
+  if (t.startsWith("\\[") && t.endsWith("\\]") && t.length >= 4) {
+    return t.slice(2, -2).replace(INVISIBLE_TRIM_RE, "");
+  }
+  return t;
+}
+
 function looksLikeLatex(s: string): boolean {
   if (!s) return false;
   // Common code-language tells that mean "this is real code, not LaTeX"

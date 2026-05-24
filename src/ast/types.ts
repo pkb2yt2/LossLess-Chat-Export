@@ -100,7 +100,10 @@ export interface ImageBlock {
   src: string;
   alt: string;
   title?: string;
-  // Renderers fetch bytes via the service worker if not already populated.
+  // Adapters populate either `bytesB64` (preferred — survives Chrome's
+  // runtime-messaging JSON serialization) or `bytes`. The offscreen renderer
+  // normalizes `bytesB64` → `bytes` on receipt before dispatching.
+  bytesB64?: string;
   bytes?: Uint8Array;
   mime?: string;
 }

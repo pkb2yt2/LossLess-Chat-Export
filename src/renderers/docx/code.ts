@@ -3,7 +3,7 @@
 
 import { Paragraph, TextRun, ShadingType, AlignmentType } from "docx";
 import type { CodeBlock } from "../../ast/types";
-import { createHighlighter, type Highlighter } from "shiki";
+import { bundledLanguages, createHighlighter, type Highlighter } from "shiki";
 
 const MONO = "JetBrains Mono";
 
@@ -14,9 +14,13 @@ let loadedLangs = new Set<string>();
 // subset of languages that actually appear in this conversation. Cuts cold-
 // start from seconds to milliseconds for chats with few code languages.
 export async function ensureHighlighter(langs: string[]): Promise<Highlighter> {
-  const wanted = new Set(langs.map(normalizeLang).filter(l => l !== "text"));
+  const wanted = new Set(
+    langs
+      .map(normalizeLang)
+      .filter(l => l !== "text" && l in bundledLanguages)
+  );
   if (!highlighterPromise) {
-    loadedLangs = wanted;
+    loadedLangs = new Set(wanted);
     highlighterPromise = createHighlighter({
       themes: ["github-light"],
       langs: Array.from(wanted) as never[],
@@ -26,9 +30,13 @@ export async function ensureHighlighter(langs: string[]): Promise<Highlighter> {
   const hl = await highlighterPromise;
   // Add any new languages that weren't in the initial set.
   const toLoad = Array.from(wanted).filter(l => !loadedLangs.has(l));
-  if (toLoad.length > 0) {
-    await hl.loadLanguage(...(toLoad as never[]));
-    for (const l of toLoad) loadedLangs.add(l);
+  for (const l of toLoad) {
+    try {
+      await hl.loadLanguage(l as never);
+      loadedLangs.add(l);
+    } catch {
+      // Unbundled or malformed grammar — block falls back to plain text in the catch below.
+    }
   }
   return hl;
 }
@@ -47,23 +55,29 @@ export async function pretokenizeCodeBlocks(
     blocks.map(async block => {
       const lang = normalizeLang(block.lang);
       let lines: TokenLine;
-      try {
-        const tokensByLine = hl.codeToTokensBase(block.source, {
-          lang: lang as never,
-          theme: "github-light",
-        });
-        lines = tokensByLine.map(lineTokens =>
-          lineTokens.map(t => ({
-            text: t.content,
-            color: (t.color || "#24292e").replace("#", ""),
-            bold: (t.fontStyle ?? 0) === 1,
-            italic: (t.fontStyle ?? 0) === 2,
-          }))
-        );
-      } catch {
-        lines = block.source.split("\n").map(line => [
+      const plainFallback = () =>
+        block.source.split("\n").map(line => [
           { text: line, color: "24292e", bold: false, italic: false },
         ]);
+      if (lang === "text" || !(lang in bundledLanguages)) {
+        lines = plainFallback();
+      } else {
+        try {
+          const tokensByLine = hl.codeToTokensBase(block.source, {
+            lang: lang as never,
+            theme: "github-light",
+          });
+          lines = tokensByLine.map(lineTokens =>
+            lineTokens.map(t => ({
+              text: t.content,
+              color: (t.color || "#24292e").replace("#", ""),
+              bold: (t.fontStyle ?? 0) === 1,
+              italic: (t.fontStyle ?? 0) === 2,
+            }))
+          );
+        } catch {
+          lines = plainFallback();
+        }
       }
       out.set(block, lines);
     })

@@ -335,6 +335,47 @@ const FALLBACKS: Record<string, string> = {};
     ["⌀", "diam"], ["∖", "\\"],
     ["⋯", "..."], ["⋮", ":"], ["⋱", "..."], ["⋰", "..."],
     ["‾", "_"], ["∘", "o"], ["∵", "because"],
+    // ── Common emoji used in chat content. Map to short ASCII tokens so
+    // status badges, callouts, and bullet decorations remain meaningful
+    // instead of rendering as "?". Variation selectors (U+FE0F) that
+    // follow these are dropped silently by sanitizeWinAnsi.
+    ["✅", "[OK]"], ["✔", "[OK]"], ["✔️", "[OK]"], ["☑", "[x]"], ["☑️", "[x]"],
+    ["❌", "[X]"], ["✖", "[X]"], ["✗", "[X]"], ["✘", "[X]"],
+    ["⚠", "[!]"], ["⚠️", "[!]"], ["🚨", "[!!]"], ["❗", "[!]"], ["❕", "[!]"],
+    ["❓", "[?]"], ["❔", "[?]"],
+    ["ℹ", "[i]"], ["ℹ️", "[i]"], ["💡", "[idea]"],
+    ["🔬", "[lab]"], ["🧪", "[test]"], ["🧬", "[dna]"], ["🔭", "[obs]"],
+    ["🔥", "[hot]"], ["⭐", "[*]"], ["🌟", "[*]"], ["✨", "[*]"],
+    ["🎉", "[!]"], ["🎊", "[!]"], ["🏆", "[trophy]"], ["🥇", "[1st]"],
+    ["🚀", "[rocket]"], ["⚡", "[bolt]"], ["💥", "[bang]"],
+    ["📌", "[pin]"], ["📍", "[pin]"], ["🔒", "[lock]"], ["🔓", "[unlock]"],
+    ["🔑", "[key]"], ["🔍", "[search]"], ["🔎", "[search]"],
+    ["📝", "[note]"], ["📋", "[clip]"], ["📎", "[clip]"], ["📁", "[dir]"],
+    ["📂", "[dir]"], ["📄", "[doc]"], ["📊", "[chart]"], ["📈", "[up]"],
+    ["📉", "[down]"], ["📅", "[date]"], ["📆", "[date]"], ["🕐", "[time]"],
+    ["⏰", "[time]"], ["⏱", "[timer]"], ["⏳", "[wait]"], ["⌛", "[wait]"],
+    ["💾", "[save]"], ["💿", "[disc]"], ["📦", "[pkg]"], ["🛠", "[tool]"],
+    ["🛠️", "[tool]"], ["🔧", "[tool]"], ["🔨", "[hammer]"], ["⚙", "[gear]"],
+    ["⚙️", "[gear]"], ["🐛", "[bug]"], ["🐞", "[bug]"],
+    ["✏", "[edit]"], ["✏️", "[edit]"], ["✍", "[write]"], ["✍️", "[write]"],
+    // Box-drawing characters used in ASCII tables/trees
+    ["─", "-"], ["━", "="], ["│", "|"], ["┃", "|"],
+    ["┌", "+"], ["┐", "+"], ["└", "+"], ["┘", "+"],
+    ["├", "+"], ["┤", "+"], ["┬", "+"], ["┴", "+"], ["┼", "+"],
+    ["╭", "+"], ["╮", "+"], ["╰", "+"], ["╯", "+"],
+    ["═", "="], ["║", "||"], ["╔", "+"], ["╗", "+"],
+    ["╚", "+"], ["╝", "+"], ["╠", "+"], ["╣", "+"],
+    ["╦", "+"], ["╩", "+"], ["╬", "+"],
+    // Geometric / decorative shapes commonly used inline
+    ["■", "[#]"], ["▪", "*"], ["▫", "."], ["▲", "/\\"], ["▼", "\\/"],
+    ["▶", ">"], ["▷", ">"], ["◀", "<"], ["◁", "<"],
+    ["●", "*"], ["○", "o"], ["◯", "o"], ["◆", "<>"], ["◇", "<>"],
+    ["★", "*"], ["☆", "*"], ["✦", "*"], ["✧", "*"], ["✪", "*"],
+    ["♠", "(s)"], ["♥", "(h)"], ["♦", "(d)"], ["♣", "(c)"],
+    // Misc symbols sometimes used in headings/captions
+    ["☀", "[sun]"], ["☁", "[cloud]"], ["☂", "[umbrella]"],
+    ["☘", "[clover]"], ["♻", "[recycle]"], ["♻️", "[recycle]"],
+    ["©", "(c)"], ["®", "(R)"], ["™", "(TM)"],
   ];
   for (const [k, v] of pairs) FALLBACKS[k] = v;
 }
@@ -349,9 +390,27 @@ export function sanitizeWinAnsi(s: string): string {
       out += ch;
     } else if (FALLBACKS[ch] !== undefined) {
       out += FALLBACKS[ch];
+    } else if (isInvisibleModifier(code)) {
+      // Variation selectors (U+FE00–U+FE0F), zero-width joiners, skin-tone
+      // modifiers, regional indicators — drop silently. These are presentation
+      // hints; standalone they'd render as "?" with no useful meaning.
     } else {
       out += "?";
     }
   }
   return out;
+}
+
+function isInvisibleModifier(code: number): boolean {
+  // Variation selectors (VS1–VS16): U+FE00–U+FE0F
+  if (code >= 0xfe00 && code <= 0xfe0f) return true;
+  // Variation selectors supplement: U+E0100–U+E01EF
+  if (code >= 0xe0100 && code <= 0xe01ef) return true;
+  // Zero-width joiner / non-joiner
+  if (code === 0x200c || code === 0x200d) return true;
+  // Emoji skin-tone modifiers (Fitzpatrick): U+1F3FB–U+1F3FF
+  if (code >= 0x1f3fb && code <= 0x1f3ff) return true;
+  // Tag characters (used in emoji subdivision flags): U+E0020–U+E007F
+  if (code >= 0xe0020 && code <= 0xe007f) return true;
+  return false;
 }

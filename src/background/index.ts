@@ -175,9 +175,9 @@ async function getActiveTab(): Promise<chrome.tabs.Tab> {
   return tab;
 }
 
-function isChatGPTUrl(url: string | undefined): boolean {
+function isSupportedChatUrl(url: string | undefined): boolean {
   if (!url) return false;
-  return /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//.test(url);
+  return /^https:\/\/(chatgpt\.com|chat\.openai\.com|claude\.ai)\//.test(url);
 }
 
 async function requestAst(tabId: number): Promise<Conversation> {
@@ -188,7 +188,7 @@ async function requestAst(tabId: number): Promise<Conversation> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/Receiving end does not exist/i.test(msg) || /Could not establish connection/i.test(msg)) {
-      throw new Error("Reload the ChatGPT tab, then try again.");
+      throw new Error("Reload the chat tab, then try again.");
     }
     throw err;
   }
@@ -268,8 +268,11 @@ function waitForDownloadFinished(
 // --- Export job runner ------------------------------------------------------
 
 // Two-phase progress budget: fetch (0 → 0.10) → render (0.10 → 0.85) → save (0.85 → 1)
-const FETCH_END = 0.10;
-const RENDER_END = 0.85;
+// Progress bar windows. fetch can take 30+s on a long Claude chat — give it
+// real bar real-estate so the user sees motion. Render is fast once we have
+// the AST; save is near-instant.
+const FETCH_END = 0.40;
+const RENDER_END = 0.90;
 
 let currentJobId: string | null = null;
 let renderTotalUnits = 1;
@@ -296,7 +299,9 @@ async function runExport(req: ExportRequest): Promise<void> {
   try {
     const tab = await getActiveTab();
     if (!tab.id) throw new Error("Active tab has no id.");
-    if (!isChatGPTUrl(tab.url)) throw new Error("Open a ChatGPT conversation tab first.");
+    if (!isSupportedChatUrl(tab.url)) {
+      throw new Error("Open a ChatGPT or Claude conversation tab first.");
+    }
 
     setStage("fetching", 0.03);
     const conv = await requestAst(tab.id);
@@ -364,6 +369,64 @@ async function runExport(req: ExportRequest): Promise<void> {
     currentJobId = null;
   }
 }
+
+// Receive incremental progress from the content script during AST building.
+// Translates into the [0, FETCH_END=0.40] fetch window. Most of FETCH_END
+// goes to fetch + walk because those are the actual slow parts for long
+// chats — auth and parse are sub-second.
+const FETCH_PHASES: Record<string, [number, number]> = {
+  auth:  [0.01, 0.03],   // 2% — checking session
+  fetch: [0.03, 0.25],   // 22% — downloading conversation JSON
+  parse: [0.25, 0.28],   // 3% — JSON.parse
+  walk:  [0.28, 0.40],   // 12% — walking message tree → AST
+};
+chrome.runtime.onMessage.addListener(
+  (msg: { kind?: string; phase?: keyof typeof FETCH_PHASES; completed?: number; total?: number; label?: string }, sender) => {
+    if (sender.id !== chrome.runtime.id) return false;
+    if (msg?.kind !== "ast-progress") return false;
+    if (job.stage !== "fetching") return false;
+    const range = msg.phase ? FETCH_PHASES[msg.phase] : undefined;
+    if (!range) return false;
+    const [lo, hi] = range;
+    let p = lo;
+    if (typeof msg.completed === "number" && typeof msg.total === "number" && msg.total > 0) {
+      const f = Math.min(1, Math.max(0, msg.completed / msg.total));
+      p = lo + f * (hi - lo);
+    } else {
+      p = hi;
+    }
+    // Build a human label so the popup says something specific.
+    let fetchLabel = "";
+    switch (msg.phase) {
+      case "auth":  fetchLabel = "Checking session…"; break;
+      case "fetch":
+        if (msg.completed !== undefined && msg.total) {
+          const pct = Math.round((msg.completed / msg.total) * 100);
+          fetchLabel = `Downloading conversation… ${pct}%`;
+        } else {
+          fetchLabel = "Downloading conversation…";
+        }
+        break;
+      case "parse": fetchLabel = "Parsing…"; break;
+      case "walk":
+        if (msg.completed !== undefined && msg.total) {
+          fetchLabel = `Reading messages: ${msg.completed} of ${msg.total}`;
+        } else {
+          fetchLabel = "Reading messages…";
+        }
+        break;
+    }
+    const progressed = p > job.progress;
+    if (progressed) {
+      setStage("fetching", p, { step: { fetchLabel } });
+    } else {
+      // Even if bar didn't advance, push the label through so the user sees
+      // activity (e.g. byte-progress ticks under the same phase).
+      setStage("fetching", job.progress, { step: { fetchLabel } });
+    }
+    return false;
+  }
+);
 
 // Receive incremental progress from the offscreen renderer.
 chrome.runtime.onMessage.addListener((msg: OffscreenProgress, sender) => {
