@@ -233,23 +233,32 @@ function flattenActiveBranch(data: ClaudeConversationResponse): ClaudeChatMessag
     const path: ClaudeChatMessage[] = [];
     const seen = new Set<string>();
     let cursor: string | undefined = leaf;
+    let reachedRoot = false;
     while (cursor && byId.has(cursor) && !seen.has(cursor)) {
       seen.add(cursor);
       const node = byId.get(cursor)!;
       path.push(node);
       cursor = node.parent_message_uuid;
-      if (!cursor || cursor.startsWith("00000000")) break;
+      if (!cursor || cursor.startsWith("00000000")) {
+        reachedRoot = true;
+        break;
+      }
     }
-    // If the leaf-walk pulled in most messages, trust it (we got the active
-    // branch). If it pulled in only a fraction, the parent chain is broken —
-    // fall through to chronological order so we don't lose 99% of the chat.
-    if (path.length >= total * 0.8) {
+    // Trust the leaf walk if it terminated cleanly at the root (cursor became
+    // null or the 00000000... sentinel). A walk of N < total messages is still
+    // correct when the conversation has branches/regenerations — the missing
+    // messages are alternate branches the user didn't choose, and including
+    // them would produce duplicate turns in the export.
+    if (reachedRoot && path.length > 0) {
       return path.reverse();
     }
+    // Walk terminated abnormally (cycle detected, or parent UUID points to a
+    // message not in the response). Fall back to chronological order so we
+    // don't silently lose the rest of the chat.
     if (typeof console !== "undefined") {
       console.warn(
-        `[Lossless] Branch walk found ${path.length}/${total} messages — ` +
-        `parent_message_uuid chain is incomplete. Falling back to chronological order.`
+        `[Lossless] Branch walk terminated early at ${path.length}/${total} messages — ` +
+        `parent_message_uuid chain is broken. Falling back to chronological order.`
       );
     }
   }
@@ -262,6 +271,7 @@ function flattenActiveBranch(data: ClaudeConversationResponse): ClaudeChatMessag
     return (a.created_at ?? "").localeCompare(b.created_at ?? "");
   });
 }
+
 
 // --- Content → markdown -----------------------------------------------------
 
@@ -288,31 +298,27 @@ function extractMarkdown(msg: ClaudeChatMessage): string {
       parts.push(`**Thinking**\n${lines}`);
       continue;
     }
-    if (block.type === "tool_use") {
-      const name = block.name ?? "tool";
-      // Pretty-print the input JSON for readability.
-      let input = "";
-      try {
-        input = "```json\n" + JSON.stringify(block.input, null, 2) + "\n```";
-      } catch {
-        input = "```\n" + String(block.input) + "\n```";
-      }
-      parts.push(`**Tool call: \`${name}\`**\n${input}`);
+    if (block.type === "tool_result") {
+      // Tool results are never user-facing — Claude UI shows the eventual
+      // assistant reply, not the JSON. Always drop.
       continue;
     }
-    if (block.type === "tool_result") {
-      // tool_result.content may be a string, an array of typed blocks, or
-      // arbitrary JSON. Stringify whatever we get into a code fence.
-      let body = "";
-      const c = block.content;
-      if (typeof c === "string") body = c;
-      else if (c == null) body = "";
-      else {
-        try { body = JSON.stringify(c, null, 2); }
-        catch { body = String(c); }
+    if (block.type === "tool_use") {
+      // Most tool_use blocks are internal scaffolding (read_me lookups, web
+      // fetches, etc.) and Claude's UI hides them entirely. The one exception
+      // is visualize:show_widget, where the user sees a rendered chart. We
+      // can't actually render the widget here — claude.ai's CSP blocks any
+      // iframe-based render of Chart.js / D3, and rendering it inside our
+      // own offscreen page also hit blockers (MV3 extension-page CSP
+      // propagates to nested blob: iframes). Emit a labeled text placeholder
+      // so the export at least acknowledges that a visualization existed.
+      const name = block.name ?? "";
+      if (name === "visualize:show_widget" || name === "show_widget") {
+        const input = (block.input ?? {}) as { title?: unknown };
+        const titleRaw = typeof input.title === "string" ? input.title : "";
+        const title = titleRaw ? titleRaw.replace(/[_-]+/g, " ").trim() : "visualization";
+        parts.push(`*[Visualization: ${title}]*`);
       }
-      const label = block.is_error ? "Tool error" : "Tool result";
-      parts.push(`**${label}**\n\`\`\`\n${body}\n\`\`\``);
       continue;
     }
     // Unknown block type — emit a marker rather than silently dropping.

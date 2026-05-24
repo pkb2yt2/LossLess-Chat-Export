@@ -376,6 +376,9 @@ const FALLBACKS: Record<string, string> = {};
     ["☀", "[sun]"], ["☁", "[cloud]"], ["☂", "[umbrella]"],
     ["☘", "[clover]"], ["♻", "[recycle]"], ["♻️", "[recycle]"],
     ["©", "(c)"], ["®", "(R)"], ["™", "(TM)"],
+    // Currency signs outside WinAnsi ($, £, ¥, ¢ are encoded natively).
+    ["₹", "Rs"], ["€", "EUR"], ["₽", "Rub"], ["₩", "Won"], ["₪", "ILS"],
+    ["₫", "VND"], ["₱", "PHP"], ["₺", "TRY"], ["฿", "THB"], ["₦", "NGN"], ["₴", "UAH"],
   ];
   for (const [k, v] of pairs) FALLBACKS[k] = v;
 }

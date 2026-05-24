@@ -173,7 +173,7 @@ function tryParseTable(lines: string[], i: number): { block: TableBlock; nextInd
   //   (b) Wrapped in $...$ — handled by parseInline already
   //   (c) Bare LaTeX with no delimiters (`\bar{x}=\frac{1}{n}...`) — auto-detect
   // For (a) and (c) we route the whole cell to math-inline. For mixed cells
-  // (text + inline math), we let parseInline handle it normally.
+  // (text + inline math, or backticked math), we let parseInline handle it.
   const parseCell = (c: string): Inline[] => {
     if (c.length < 2) return parseInline(c);
     // (a) \(...\) delimiters — strip and treat as math
@@ -186,8 +186,12 @@ function tryParseTable(lines: string[], i: number): { block: TableBlock; nextInd
     if (brackMatch) {
       return [{ type: "math-inline", tex: brackMatch[1].trim() }];
     }
-    // (c) Bare LaTeX
-    if (looksLikeLatex(c)) {
+    // (c) Bare LaTeX — only when the cell is *purely* LaTeX with no
+    // user-visible delimiters. If the cell contains "$" (inline math
+    // boundaries) or "`" (code-quoted math) or "\(" (paren math), let
+    // parseInline split the content so Temml never sees the delimiters.
+    const hasDelimiters = /[`$]|\\\(|\\\[/.test(c);
+    if (!hasDelimiters && looksLikeLatex(c)) {
       return [{ type: "math-inline", tex: stripMathDelimiters(c) }];
     }
     // Otherwise fall through to normal inline parsing (handles $...$).

@@ -351,6 +351,19 @@ const MATH_FALLBACKS: Record<string, string> = {
   "⌀": "diam",     // diameter sign
   "∅": "{}",       // empty set (also fallback — Symbol covers it)
   "∖": "\\",       // set minus
+  // Currency symbols that appear in financial math contexts. WinAnsi covers
+  // $/£/¥/¢, but not these — transliterate to short ASCII labels.
+  "₹": "Rs",       // Indian rupee
+  "€": "EUR",      // Euro (in WinAnsi but sometimes lost in math context)
+  "₽": "Rub",      // Russian ruble
+  "₩": "Won",      // Korean won
+  "₪": "ILS",      // New Israeli sheqel
+  "₫": "VND",      // Vietnamese dong
+  "₱": "PHP",      // Philippine peso
+  "₺": "TRY",      // Turkish lira
+  "฿": "THB",      // Thai baht
+  "₦": "NGN",      // Nigerian naira
+  "₴": "UAH",      // Ukrainian hryvnia
   // Combining diacritics (Temml emits as standalone after dropping the host
   // letter in some hat/dot/tilde paths). Drop silently — the letter is drawn
   // separately and these would just stack visually as small marks.
@@ -382,11 +395,12 @@ const MATH_FALLBACKS: Record<string, string> = {
 function fallbackForMathAlphanumeric(ch: string): string | null {
   const cp = ch.codePointAt(0);
   if (cp === undefined || cp < 0x1d400 || cp > 0x1d7ff) return null;
-  // Math Alphanumerics: every alphabet-variant block is 26+26 letters (A-Z then a-z),
-  // with a few exceptions. We map by computing offset into the latin range.
-  // Each 26-letter block starts at the relevant codepoint and corresponds to
-  // the same A..Z or a..z sequence.
-  const blocks = [
+  // Math Alphanumerics: every Latin alphabet-variant block is 26+26 letters,
+  // Greek blocks are 24+24 (Α..Ω, α..ω) plus a few extras. Map each block to
+  // a plain ASCII/Greek letter — Symbol font can draw Greek but pdf-lib's
+  // standard fonts don't include the bold/italic Math Greek codepoints, so we
+  // transliterate Greek to Latin (matching FALLBACKS in layout.ts).
+  const latinBlocks = [
     [0x1d400, "A"], [0x1d41a, "a"], // mathematical bold
     [0x1d434, "A"], [0x1d44e, "a"], // mathematical italic
     [0x1d468, "A"], [0x1d482, "a"], // bold italic
@@ -401,9 +415,27 @@ function fallbackForMathAlphanumeric(ch: string): string | null {
     [0x1d63c, "A"], [0x1d656, "a"], // bold italic sans
     [0x1d670, "A"], [0x1d68a, "a"], // monospace
   ] as const;
-  for (const [base, anchor] of blocks) {
+  for (const [base, anchor] of latinBlocks) {
     if (cp >= base && cp < base + 26) {
       return String.fromCharCode(anchor.charCodeAt(0) + (cp - base));
+    }
+  }
+  // Math Greek blocks — uppercase Α..Ω = 24 letters, lowercase α..ω = 24,
+  // each block ends with a partial-symbol (∂) and a few extras we ignore.
+  // Transliterate each variant Greek letter to a single Latin char, matching
+  // FALLBACKS["α"] etc. so rendered math reads cleanly even without Symbol.
+  const GREEK_UPPER = "ABGDEZNTIKLMNXOPRSTUFCYW"; // Α=A, Β=B, Γ=G, Δ=D, ...
+  const GREEK_LOWER = "abgdezntiklmnxoprstufcyw";
+  const greekBlocks = [
+    [0x1d6a8, GREEK_UPPER], [0x1d6c2, GREEK_LOWER], // bold Greek
+    [0x1d6e2, GREEK_UPPER], [0x1d6fc, GREEK_LOWER], // italic Greek
+    [0x1d71c, GREEK_UPPER], [0x1d736, GREEK_LOWER], // bold italic Greek
+    [0x1d756, GREEK_UPPER], [0x1d770, GREEK_LOWER], // sans bold Greek
+    [0x1d790, GREEK_UPPER], [0x1d7aa, GREEK_LOWER], // sans bold italic Greek
+  ] as const;
+  for (const [base, letters] of greekBlocks) {
+    if (cp >= base && cp < base + letters.length) {
+      return letters[cp - base];
     }
   }
   // Math digits 0-9 (multiple blocks)

@@ -220,6 +220,7 @@ async function handle(req: OffscreenRenderRequest): Promise<RenderResponseOk | R
   }
 }
 
+
 chrome.runtime.onMessage.addListener(
   (
     msg: OffscreenRenderRequest | RevokeRequest | { kind?: string },

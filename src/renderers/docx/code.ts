@@ -57,7 +57,9 @@ export async function pretokenizeCodeBlocks(
       let lines: TokenLine;
       const plainFallback = () =>
         block.source.split("\n").map(line => [
-          { text: line, color: "24292e", bold: false, italic: false },
+          // Expand tabs → 4 spaces so width measurement and Word rendering stay
+          // consistent. Real \t in a w:r breaks alignment in some Word versions.
+          { text: line.replace(/\t/g, "    "), color: "24292e", bold: false, italic: false },
         ]);
       if (lang === "text" || !(lang in bundledLanguages)) {
         lines = plainFallback();
@@ -69,7 +71,7 @@ export async function pretokenizeCodeBlocks(
           });
           lines = tokensByLine.map(lineTokens =>
             lineTokens.map(t => ({
-              text: t.content,
+              text: t.content.replace(/\t/g, "    "),
               color: (t.color || "#24292e").replace("#", ""),
               bold: (t.fontStyle ?? 0) === 1,
               italic: (t.fontStyle ?? 0) === 2,
