@@ -197,8 +197,11 @@ function roleLabel(role: import("../ast/types").Role): string {
 }
 
 async function handle(req: OffscreenRenderRequest): Promise<RenderResponseOk | RenderResponseErr> {
+  const t0 = performance.now();
+  console.log(`[Lossless] OFF: handle started, format=${req.format}, ${req.conversation.messages.length} messages, totalUnits=${req.totalUnits}`);
   try {
     const { bytes, mime } = await buildBytes(req);
+    console.log(`[Lossless] OFF: buildBytes returned ${bytes.byteLength} bytes (${mime}) in ${Math.round(performance.now() - t0)}ms`);
     const blob = new Blob(
       [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)],
       { type: mime }
@@ -212,6 +215,7 @@ async function handle(req: OffscreenRenderRequest): Promise<RenderResponseOk | R
       size: bytes.byteLength,
     };
   } catch (err) {
+    console.error(`[Lossless] OFF: handle threw after ${Math.round(performance.now() - t0)}ms:`, err);
     return {
       kind: "offscreen-render-response",
       ok: false,

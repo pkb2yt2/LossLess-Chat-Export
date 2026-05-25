@@ -177,26 +177,82 @@ async function getActiveTab(): Promise<chrome.tabs.Tab> {
 
 function isSupportedChatUrl(url: string | undefined): boolean {
   if (!url) return false;
-  return /^https:\/\/(chatgpt\.com|chat\.openai\.com|claude\.ai)\//.test(url);
+  return /^https:\/\/(chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com)\//.test(url);
 }
 
+// Request the AST from the content script via a persistent Port instead of
+// chrome.tabs.sendMessage. Reason: sendMessage has a hard 30-second timeout
+// before Chrome closes the message channel; long Gemini chats (heavy math,
+// dozens of messages) take longer than that to walk + parse.
+//
+// IMPORTANT: MV3 service workers go idle after ~30 seconds without any event.
+// A port being open is NOT enough to keep the SW alive — Chrome considers
+// the SW idle once it stops dispatching event handlers. To keep both ends
+// alive during a long walk, we ping the port every 20s, which counts as an
+// event for both sides. The content-script side just sees pings on its
+// port.onMessage and ignores them.
 async function requestAst(tabId: number): Promise<Conversation> {
-  const req: AstRequest = { kind: "ast-request" };
-  let resp: AstResponse | AstError | undefined;
-  try {
-    resp = (await chrome.tabs.sendMessage(tabId, req)) as AstResponse | AstError | undefined;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/Receiving end does not exist/i.test(msg) || /Could not establish connection/i.test(msg)) {
-      throw new Error("Reload the chat tab, then try again.");
+  console.log("[Lossless] SW: opening ast port to tab", tabId);
+  const t0 = Date.now();
+  return new Promise<Conversation>((resolve, reject) => {
+    let port: chrome.runtime.Port;
+    try {
+      port = chrome.tabs.connect(tabId, { name: "lossless-ast" });
+    } catch (err) {
+      reject(new Error("Reload the chat tab, then try again."));
+      return;
     }
-    throw err;
-  }
-  if (!resp || resp.kind !== "ast-response") {
-    throw new Error("No response from content script. Reload the chat tab and try again.");
-  }
-  if (!resp.ok) throw new Error(resp.error);
-  return validateConversation(resp.conversation);
+    let settled = false;
+
+    // Keepalive: ping the port every 20s. Each post is an event delivered to
+    // the content script, which keeps both sides of the channel active even
+    // when the SW would otherwise idle out.
+    const keepaliveTimer = setInterval(() => {
+      if (settled) return;
+      try { port.postMessage({ kind: "ping" }); } catch { /* port closed */ }
+    }, 20_000);
+
+    const cleanup = () => {
+      clearInterval(keepaliveTimer);
+      try { port.disconnect(); } catch { /* ignore */ }
+    };
+    port.onMessage.addListener((msg: AstResponse | AstError | { kind?: string }) => {
+      if (settled) return;
+      // Ignore keepalive pongs from the content script (and any other
+      // unrecognized chatter).
+      if (!msg || (msg as { kind?: string }).kind !== "ast-response") return;
+      const m = msg as AstResponse | AstError;
+      settled = true;
+      cleanup();
+      if (!m.ok) {
+        reject(new Error(m.error));
+        return;
+      }
+      console.log(`[Lossless] SW: ast-response over port after ${Date.now() - t0}ms`);
+      try {
+        const validated = validateConversation(m.conversation);
+        console.log(`[Lossless] SW: validated AST, ${validated.messages.length} messages`);
+        resolve(validated);
+      } catch (e) {
+        reject(e);
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      clearInterval(keepaliveTimer);
+      if (settled) return;
+      settled = true;
+      const lastErr = chrome.runtime.lastError?.message;
+      const elapsed = Date.now() - t0;
+      console.error(`[Lossless] SW: port disconnected after ${elapsed}ms before response. lastError:`, lastErr);
+      if (lastErr && /Receiving end does not exist|Could not establish/i.test(lastErr)) {
+        reject(new Error("Reload the chat tab, then try again."));
+      } else {
+        reject(new Error("Connection closed before the chat finished loading. Try a shorter chat or reload the tab."));
+      }
+    });
+    // Kick off the work on the content-script side.
+    port.postMessage({ kind: "ast-request" } satisfies AstRequest);
+  });
 }
 
 // --- Download ---------------------------------------------------------------
@@ -300,11 +356,19 @@ async function runExport(req: ExportRequest): Promise<void> {
     const tab = await getActiveTab();
     if (!tab.id) throw new Error("Active tab has no id.");
     if (!isSupportedChatUrl(tab.url)) {
-      throw new Error("Open a ChatGPT or Claude conversation tab first.");
+      throw new Error("Open a ChatGPT, Claude, or Gemini conversation tab first.");
     }
 
     setStage("fetching", 0.03);
+    const tReqStart = Date.now();
+    console.log("[Lossless] SW: requestAst started");
     const conv = await requestAst(tab.id);
+    const reqMs = Date.now() - tReqStart;
+    // Roughly estimate AST byte size by JSON-stringifying. Useful if message
+    // transport is the bottleneck.
+    let astBytes = 0;
+    try { astBytes = JSON.stringify(conv).length; } catch { /* ignore */ }
+    console.log(`[Lossless] SW: requestAst returned in ${reqMs}ms, AST ~${(astBytes / 1024).toFixed(0)} KB, ${conv.messages.length} messages`);
     setStage("fetching", FETCH_END);
 
     // Suggested filename only — Chrome's Save As dialog lets the user override.

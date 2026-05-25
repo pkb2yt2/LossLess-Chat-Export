@@ -422,3 +422,31 @@ chrome.runtime.onMessage.addListener((msg: { kind?: string }, sender, sendRespon
 
   return false;
 });
+
+// Port-based ast-request handler (preferred — no 30-second timeout, keepalive
+// pings keep both the SW and content script alive during long walks).
+chrome.runtime.onConnect.addListener(port => {
+  if (port.name !== "lossless-ast") return;
+  const pingTimer = setInterval(() => {
+    try { port.postMessage({ kind: "pong" }); } catch { /* port closed */ }
+  }, 20_000);
+  port.onDisconnect.addListener(() => clearInterval(pingTimer));
+  port.onMessage.addListener(async msg => {
+    if (msg?.kind === "ping") return;
+    if (msg?.kind !== "ast-request") return;
+    try {
+      const conversation = await buildConversation();
+      try { port.postMessage({ kind: "ast-response", ok: true, conversation }); } catch { /* ignore */ }
+    } catch (err) {
+      try {
+        port.postMessage({
+          kind: "ast-response",
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } catch { /* ignore */ }
+    } finally {
+      clearInterval(pingTimer);
+    }
+  });
+});

@@ -47,11 +47,21 @@ export function parseMarkdown(src: string): Block[] {
       continue;
     }
 
-    // Fenced code (``` or ~~~)
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([^\s`]*)\s*$/);
+    // Fenced code (``` or ~~~). CommonMark "info string" after the opening
+    // fence can be ANY text (e.g. Gemini emits "```code snippet"). We accept
+    // anything trailing and treat the first whitespace-separated token as
+    // the language hint.
+    //
+    // CRITICAL: this regex must agree with `isBlockStart`'s fence detection.
+    // If isBlockStart says "fence here" but this regex rejects, the paragraph
+    // collector never advances `i` and parseMarkdown loops forever.
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*(.*?)\s*$/);
     if (fenceMatch) {
       const fence = fenceMatch[1];
-      const lang = fenceMatch[2] || "";
+      const infoString = fenceMatch[2] || "";
+      // First whitespace-separated word is the language; the rest is meta we
+      // discard. So "code snippet" → lang="code", "rust no_run" → lang="rust".
+      const lang = infoString.split(/\s+/)[0] || "";
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !new RegExp(`^\\s*${fence[0]}{${fence.length},}\\s*$`).test(lines[i])) {
@@ -292,7 +302,13 @@ function matchesListMarker(line: string, indent: number, ordered: boolean): bool
 
 // --- Inline parsing ---------------------------------------------------------
 
-export function parseInline(src: string): Inline[] {
+export function parseInline(src: string, depth = 0): Inline[] {
+  // Safety net: recursion-depth guard. Each emphasis/bold/strike span spawns
+  // a recursive parseInline on its inner content. Pathological dense-math
+  // markdown could nest many levels; if we ever recurse past this depth we
+  // stop interpreting markup and emit the rest as plain text. 32 is well
+  // beyond any real document but cheap to enforce.
+  if (depth > 32) return [text(src)];
   const out: Inline[] = [];
   let i = 0;
   let buf = "";
@@ -383,11 +399,21 @@ export function parseInline(src: string): Inline[] {
 
     // Bold ** or __
     if ((ch === "*" || ch === "_") && src[i + 1] === ch) {
+      // CommonMark intra-word rule for `_`: it can only be an opener when the
+      // preceding char is whitespace/punctuation/start, and a closer when the
+      // following char is whitespace/punctuation/end. Without this rule, LaTeX
+      // subscripts like `g_{\mu\nu}` trigger emphasis matching and the
+      // recursive parseInline blows up in O(N²) or worse on dense math.
+      if (ch === "_" && !canOpenUnderscore(src, i)) {
+        buf += ch + ch;
+        i += 2;
+        continue;
+      }
       const marker = ch + ch;
       const end = src.indexOf(marker, i + 2);
-      if (end !== -1 && end > i + 2) {
+      if (end !== -1 && end > i + 2 && (ch !== "_" || canCloseUnderscore(src, end))) {
         flush();
-        out.push({ type: "bold", children: parseInline(src.slice(i + 2, end)) });
+        out.push({ type: "bold", children: parseInline(src.slice(i + 2, end), depth + 1) });
         i = end + 2;
         continue;
       }
@@ -395,10 +421,15 @@ export function parseInline(src: string): Inline[] {
 
     // Italic * or _
     if (ch === "*" || ch === "_") {
+      if (ch === "_" && !canOpenUnderscore(src, i)) {
+        buf += ch;
+        i++;
+        continue;
+      }
       const end = findInlineClose(src, ch, i + 1);
-      if (end !== -1 && end > i + 1) {
+      if (end !== -1 && end > i + 1 && (ch !== "_" || canCloseUnderscore(src, end))) {
         flush();
-        out.push({ type: "italic", children: parseInline(src.slice(i + 1, end)) });
+        out.push({ type: "italic", children: parseInline(src.slice(i + 1, end), depth + 1) });
         i = end + 1;
         continue;
       }
@@ -409,7 +440,7 @@ export function parseInline(src: string): Inline[] {
       const end = src.indexOf("~~", i + 2);
       if (end !== -1) {
         flush();
-        out.push({ type: "strike", children: parseInline(src.slice(i + 2, end)) });
+        out.push({ type: "strike", children: parseInline(src.slice(i + 2, end), depth + 1) });
         i = end + 2;
         continue;
       }
@@ -540,4 +571,36 @@ function findInlineClose(src: string, char: string, start: number): number {
     }
   }
   return -1;
+}
+
+// CommonMark "intra-word _ doesn't emphasize" rule. A `_` (or `__`) at
+// position i can OPEN emphasis only when the previous char is whitespace,
+// punctuation, or start-of-string. This stops LaTeX subscripts like
+// `g_{\mu\nu}` and identifiers like `default_factory` from triggering an
+// O(N²)+ recursive parseInline scan over dense math text.
+function canOpenUnderscore(src: string, i: number): boolean {
+  if (i === 0) return true;
+  const prev = src[i - 1];
+  return !isAlnum(prev);
+}
+
+// A `_` can CLOSE emphasis only when the following char is whitespace,
+// punctuation, or end-of-string. Mirrors canOpenUnderscore.
+function canCloseUnderscore(src: string, i: number): boolean {
+  // `i` points at the closing `_` (or first `_` of `__`); the char AFTER the
+  // closing marker is what matters for the boundary test.
+  const next = src[i + 1];
+  if (next === undefined) return true;
+  return !isAlnum(next);
+}
+
+function isAlnum(c: string | undefined): boolean {
+  if (!c) return false;
+  const code = c.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||   // 0-9
+    (code >= 65 && code <= 90) ||   // A-Z
+    (code >= 97 && code <= 122) ||  // a-z
+    code > 127                       // unicode letters, conservatively
+  );
 }
