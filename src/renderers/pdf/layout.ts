@@ -175,8 +175,22 @@ export function safeDrawText(
   text: string,
   opts: { x?: number; y?: number; font: PDFFont; size: number; color: RGB }
 ) {
-  const startX = opts.x ?? cursor.x;
-  const y = opts.y ?? cursor.y;
+  // pdf-lib throws `options.x must be of type number, but was actually of
+  // type NaN` if we ever pass NaN. Guard at the entry: if x/y/size are not
+  // finite we substitute safe defaults and log a stack so the call site is
+  // identifiable. Better a slightly mis-placed glyph than a crashed export.
+  let startX = opts.x ?? cursor.x;
+  let y = opts.y ?? cursor.y;
+  let size = opts.size;
+  if (!Number.isFinite(startX) || !Number.isFinite(y) || !Number.isFinite(size)) {
+    console.warn(
+      `[Lossless] safeDrawText non-finite coords: x=${startX} y=${y} size=${size} text=${JSON.stringify(text.slice(0, 40))}`,
+      new Error("trace").stack,
+    );
+    if (!Number.isFinite(startX)) startX = cursor.theme.margin;
+    if (!Number.isFinite(y)) y = cursor.y;
+    if (!Number.isFinite(size)) size = cursor.theme.fontSize;
+  }
   // Apply substitute table first so variants map to draw-able codepoints.
   let pre = "";
   for (const ch of text) {
@@ -215,8 +229,16 @@ export function safeDrawText(
       }
       s = rescued;
     }
-    cursor.page.drawText(s, { x: cx, y, font: run.font, size: opts.size, color: opts.color });
-    cx += run.font.widthOfTextAtSize(s, opts.size);
+    // Width can return NaN if widthOfTextAtSize hits an exotic glyph (or if
+    // an upstream patched font sneaks through). Treat NaN-width as 0 and
+    // keep going — otherwise every subsequent draw on this line is NaN.
+    if (!Number.isFinite(cx)) {
+      console.warn(`[Lossless] safeDrawText: cx went non-finite while drawing ${JSON.stringify(s.slice(0, 40))}`);
+      cx = startX;
+    }
+    cursor.page.drawText(s, { x: cx, y, font: run.font, size, color: opts.color });
+    const w = run.font.widthOfTextAtSize(s, size);
+    cx += Number.isFinite(w) ? w : 0;
   }
 }
 

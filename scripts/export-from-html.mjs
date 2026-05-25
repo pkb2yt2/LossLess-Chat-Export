@@ -11,8 +11,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const proj = (rel) => pathToFileURL(path.join(ROOT, rel)).href;
 
-const HTML_FILE = "D:/tmp/LossLess_temp/Document Export Stress Test.html";
-const OUT_DIR = "D:/tmp/LossLess_temp/harness";
+const HTML_FILE = process.argv[2] || "D:/tmp/LossLess_temp/Document Export Stress Test.html";
+const OUT_DIR = process.argv[3] || "D:/tmp/LossLess_temp/harness";
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 // Polyfill DOMParser globally so math-render can use it.

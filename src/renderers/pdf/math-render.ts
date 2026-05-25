@@ -22,6 +22,15 @@ function drawTextSafe(
   // through here; the wrapping logic in layout.wrapFont already protects the
   // text-flow fonts. Symbol uses its own encoding so we just trust the input
   // (which came from SYMBOL_MAP).
+  // Coordinate guard: pdf-lib throws hard on NaN/Infinity in x/y/size. Any
+  // upstream arithmetic mishap in the math layout would cascade here and
+  // crash the whole PDF. Skip the draw if coords aren't finite.
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.size)) {
+    console.warn(
+      `[Lossless] math drawTextSafe non-finite coords: x=${opts.x} y=${opts.y} size=${opts.size} text=${JSON.stringify(text.slice(0, 40))}`,
+    );
+    return;
+  }
   try {
     page.drawText(text, opts);
   } catch {
@@ -555,6 +564,19 @@ function hSpace(width: number): Box {
 }
 
 function joinBoxes(children: Box[], spacing = 0): Box {
+  // Defensive: replace any non-finite child dims with 0 so a single bad node
+  // doesn't poison the entire math layout. We log so the upstream offender
+  // is identifiable.
+  for (const c of children) {
+    if (!Number.isFinite(c.width) || !Number.isFinite(c.ascent) || !Number.isFinite(c.descent)) {
+      console.warn(
+        `[Lossless] math joinBoxes: child has non-finite dims (w=${c.width} a=${c.ascent} d=${c.descent}); clamping to 0`,
+      );
+      if (!Number.isFinite(c.width)) c.width = 0;
+      if (!Number.isFinite(c.ascent)) c.ascent = 0;
+      if (!Number.isFinite(c.descent)) c.descent = 0;
+    }
+  }
   const width = children.reduce((s, c) => s + c.width, 0) + spacing * Math.max(0, children.length - 1);
   const ascent = Math.max(0, ...children.map(c => c.ascent));
   const descent = Math.max(0, ...children.map(c => c.descent));
@@ -565,6 +587,10 @@ function joinBoxes(children: Box[], spacing = 0): Box {
     draw: (page, x, y, fonts) => {
       let cx = x;
       for (const c of children) {
+        if (!Number.isFinite(cx)) {
+          console.warn(`[Lossless] math joinBoxes draw: cx non-finite; aborting children`);
+          return;
+        }
         c.draw(page, cx, y, fonts);
         cx += c.width + spacing;
       }
