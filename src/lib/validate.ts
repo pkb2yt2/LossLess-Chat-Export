@@ -19,7 +19,12 @@ export function validateConversation(value: unknown): Conversation {
   if (typeof v.title !== "string") throw new Error("Invalid AST: title.");
   if (v.title.length > MAX_TITLE_LENGTH) throw new Error("Invalid AST: title too long.");
 
-  if (v.platform !== "chatgpt" && v.platform !== "claude" && v.platform !== "gemini") {
+  if (
+    v.platform !== "chatgpt" &&
+    v.platform !== "claude" &&
+    v.platform !== "gemini" &&
+    v.platform !== "grok"
+  ) {
     throw new Error("Invalid AST: unknown platform.");
   }
 

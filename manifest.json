@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Lossless — Editable AI Chat Export",
   "version": "0.1.0",
-  "description": "Export ChatGPT, Claude, and Gemini chats to DOCX, PDF, or Markdown. Every detail editable — math, code, tables, images.",
+  "description": "Export ChatGPT, Claude, Gemini, and Grok chats to DOCX, PDF, or Markdown. Every detail editable — math, code, tables, images.",
   "icons": {
     "16": "src/assets/icon-16.png",
     "32": "src/assets/icon-32.png",
@@ -39,6 +39,13 @@
       ],
       "js": ["src/content/gemini.ts"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://grok.com/*"
+      ],
+      "js": ["src/content/grok.ts"],
+      "run_at": "document_idle"
     }
   ],
   "permissions": [
@@ -51,7 +58,8 @@
     "https://chatgpt.com/*",
     "https://chat.openai.com/*",
     "https://claude.ai/*",
-    "https://gemini.google.com/*"
+    "https://gemini.google.com/*",
+    "https://grok.com/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
@@ -63,7 +71,8 @@
         "https://chatgpt.com/*",
         "https://chat.openai.com/*",
         "https://claude.ai/*",
-        "https://gemini.google.com/*"
+        "https://gemini.google.com/*",
+        "https://grok.com/*"
       ]
     }
   ]

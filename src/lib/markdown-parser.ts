@@ -92,6 +92,37 @@ export function parseMarkdown(src: string): Block[] {
       i++;
       continue;
     }
+    // Block math opens on this line with content, closes on a later line.
+    // Grok emits this shape for cases/aligned blocks:
+    //   $$ V(x) = \begin{cases}
+    //   ...
+    //   \end{cases} $$
+    // Without this branch, isBlockStart sees `^\s*\$\$` and the paragraph
+    // collector skips the line, but no rule consumes it → infinite loop.
+    if (/^\s*\$\$/.test(line)) {
+      const openContent = line.replace(/^\s*\$\$\s*/, "");
+      let j = i + 1;
+      let foundClose = false;
+      while (j < lines.length) {
+        if (/\$\$\s*$/.test(lines[j])) { foundClose = true; break; }
+        j++;
+      }
+      if (foundClose) {
+        const mathLines: string[] = [];
+        if (openContent.trim()) mathLines.push(openContent);
+        for (let k = i + 1; k < j; k++) mathLines.push(lines[k]);
+        const closeLine = lines[j].replace(/\$\$\s*$/, "");
+        if (closeLine.trim()) mathLines.push(closeLine);
+        blocks.push({ type: "math", display: "block", tex: mathLines.join("\n").trim() });
+        i = j + 1;
+        continue;
+      }
+      // No closing fence found — demote to a paragraph so we still advance.
+      // Better to render `$$ foo` as text than to hang forever.
+      blocks.push({ type: "paragraph", children: parseInline(line) });
+      i++;
+      continue;
+    }
     // Block math \[ ... \]
     if (/^\s*\\\[\s*$/.test(line)) {
       const mathLines: string[] = [];
