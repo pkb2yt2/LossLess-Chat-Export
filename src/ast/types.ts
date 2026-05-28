@@ -1,12 +1,12 @@
 // Lossless AST — platform-agnostic representation of an AI chat.
-// Every adapter (chatgpt.ts, claude.ts, gemini.ts, grok.ts) outputs a Conversation.
-// Every renderer (markdown, docx, pdf) consumes a Conversation.
+// Every adapter (chatgpt.ts, claude.ts, gemini.ts, grok.ts, perplexity.ts)
+// outputs a Conversation. Every renderer (markdown, docx, pdf) consumes one.
 
 export type Role = "user" | "assistant" | "system" | "tool";
 
 export interface Conversation {
   title: string;
-  platform: "chatgpt" | "claude" | "gemini" | "grok";
+  platform: "chatgpt" | "claude" | "gemini" | "grok" | "perplexity";
   model?: string;
   createdAt?: string;
   url?: string;

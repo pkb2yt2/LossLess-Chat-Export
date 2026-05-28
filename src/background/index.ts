@@ -177,7 +177,7 @@ async function getActiveTab(): Promise<chrome.tabs.Tab> {
 
 function isSupportedChatUrl(url: string | undefined): boolean {
   if (!url) return false;
-  return /^https:\/\/(chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com|grok\.com)\//.test(url);
+  return /^https:\/\/(chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com|grok\.com|(?:www\.)?perplexity\.ai)\//.test(url);
 }
 
 // Request the AST from the content script via a persistent Port instead of
@@ -356,7 +356,7 @@ async function runExport(req: ExportRequest): Promise<void> {
     const tab = await getActiveTab();
     if (!tab.id) throw new Error("Active tab has no id.");
     if (!isSupportedChatUrl(tab.url)) {
-      throw new Error("Open a ChatGPT, Claude, Gemini, or Grok conversation tab first.");
+      throw new Error("Open a ChatGPT, Claude, Gemini, Grok, or Perplexity conversation tab first.");
     }
 
     setStage("fetching", 0.03);
