@@ -294,6 +294,9 @@ const FALLBACKS: Record<string, string> = {};
     // Primes / quotes
     ["′", "'"], ["″", "''"], ["‴", "'''"], ["⁗", "''''"],
     ["―", "-"],
+    // Dagger / double dagger — Hermitian conjugate in physics math (A†),
+    // footnote markers in references. ASCII transliteration kept short.
+    ["†", "(dag)"], ["‡", "(ddag)"],
     // More invisible/format chars → drop
     ["​", ""], ["‌", ""], ["‍", ""], ["﻿", ""],
     ["⁡", ""], ["⁢", ""], ["⁣", ""], ["⁤", ""],

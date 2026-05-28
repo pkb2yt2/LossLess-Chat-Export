@@ -6,7 +6,7 @@ export type Role = "user" | "assistant" | "system" | "tool";
 
 export interface Conversation {
   title: string;
-  platform: "chatgpt" | "claude" | "gemini" | "grok" | "perplexity";
+  platform: "chatgpt" | "claude" | "gemini" | "grok" | "perplexity" | "deepseek";
   model?: string;
   createdAt?: string;
   url?: string;

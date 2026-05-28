@@ -24,7 +24,8 @@ export function validateConversation(value: unknown): Conversation {
     v.platform !== "claude" &&
     v.platform !== "gemini" &&
     v.platform !== "grok" &&
-    v.platform !== "perplexity"
+    v.platform !== "perplexity" &&
+    v.platform !== "deepseek"
   ) {
     throw new Error("Invalid AST: unknown platform.");
   }

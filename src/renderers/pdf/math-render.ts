@@ -243,6 +243,10 @@ const MATH_FALLBACKS: Record<string, string> = {
   // Punctuation
   "–": "-", "—": "-", "…": "...",
   "‘": "'", "’": "'", "“": '"', "”": '"',
+  // Dagger / double dagger — Hermitian conjugate in physics (A†) and
+  // footnote markers in references sections. Keep the LaTeX name as a
+  // compact, unambiguous transliteration (matches style of "QED").
+  "†": "(dag)", "‡": "(ddag)",
   // Various Unicode spaces
   " ": " ", " ": " ", " ": " ", " ": " ", " ": " ",
   " ": " ", " ": " ", " ": " ",

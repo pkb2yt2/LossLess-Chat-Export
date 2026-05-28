@@ -39,6 +39,7 @@ function stripMathDelimiters(tex: string): string {
 
 function texToMathML(tex: string, displayMode: boolean): string {
   tex = stripMathDelimiters(tex);
+  const fallback = `<math xmlns="http://www.w3.org/1998/Math/MathML"><mtext>${escapeXml(tex)}</mtext></math>`;
   try {
     const raw = temml.renderToString(tex, {
       displayMode,
@@ -46,9 +47,14 @@ function texToMathML(tex: string, displayMode: boolean): string {
       throwOnError: false,
       annotate: false,
     });
+    // Temml's `throwOnError: false` mode returns a `<span class="temml-error">`
+    // wrapper when the TeX is unrenderable — feeding that to mathml2omml would
+    // either crash or emit garbage. Fall back to wrapping the source as <mtext>
+    // so the equation at least appears as readable text.
+    if (/class\s*=\s*["']temml-error["']/.test(raw)) return fallback;
     return sanitizeMathMLForOmml(raw);
   } catch {
-    return `<math xmlns="http://www.w3.org/1998/Math/MathML"><mtext>${escapeXml(tex)}</mtext></math>`;
+    return fallback;
   }
 }
 
