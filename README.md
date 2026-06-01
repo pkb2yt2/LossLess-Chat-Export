@@ -35,6 +35,40 @@ And it's **local-only** — the conversation is read from the tab you already ha
 Sample outputs from that same conversation are in [`docs/`](docs/) — download and open them yourself:
 [`demo-export.docx`](docs/demo-export.docx) · [`demo-export.pdf`](docs/demo-export.pdf)
 
+## Install
+
+Lossless isn't on the Chrome Web Store yet, so you load it as an unpacked extension:
+
+1. Download or clone this repo, then build it:
+   ```bash
+   npm install
+   npm run build      # outputs the extension into dist/
+   ```
+2. Open `chrome://extensions` in Chrome (or any Chromium browser — Edge, Brave, Arc).
+3. Turn on **Developer mode** (top-right toggle).
+4. Click **Load unpacked** and select the `dist/` folder.
+5. Pin the Lossless icon to your toolbar so it's one click away.
+
+That's it — no account, no sign-in, no server.
+
+## How to use it
+
+1. Open a conversation on any supported platform: **ChatGPT, Claude, Gemini, Grok, Perplexity, or DeepSeek**.
+2. Click the **Lossless** icon in your toolbar.
+3. Pick a format — **PDF**, **DOCX**, or **Markdown**.
+4. Click **Export this chat**.
+5. The popup shows live progress (reading → rendering → saving). When Chrome's *Save As* dialog appears, choose where to save.
+
+The whole conversation is exported — including branches and long chats that aren't fully scrolled into view — because Lossless reads the conversation data directly, not what's currently on screen.
+
+### Which format should I pick?
+
+| Format | Best for | What stays editable |
+|---|---|---|
+| **DOCX** | Editing in Word / Google Docs, sharing with non-technical people | Equations (Word's equation editor), tables, headings, formatting |
+| **PDF** | Sharing a fixed, printable copy | Selectable & searchable text, sharp math, highlighted code |
+| **Markdown** | Putting the chat into notes, a repo, or another tool | Everything — plain text you can paste anywhere |
+
 ## How it works
 
 ```
@@ -105,6 +139,33 @@ src/
   lib/         markdown parser, message types, AST validation, work measurement
   popup/       Svelte popup UI
 ```
+
+## FAQ & troubleshooting
+
+**Does my chat data get sent anywhere?**
+No. The conversation is read from the tab you already have open and rendered inside your browser. Nothing is uploaded — see [SECURITY.md](SECURITY.md).
+
+**Nothing happens when I click Export.**
+Make sure you're on a supported chat *conversation* page (not the platform's home/new-chat screen), then reload the tab and try again. The content script attaches on page load.
+
+**A long chat fails partway through.**
+Very long conversations (lots of math, dozens of messages) take a while to read. If it drops, reload the tab and retry — the read happens over a keepalive connection built for exactly this, but a fresh page state helps.
+
+**My equation didn't convert to an editable one.**
+A small number of exotic LaTeX constructs can't be mapped to Word's equation format. When that happens, Lossless falls back to showing the equation as readable text rather than breaking the document.
+
+**Can I export only part of a chat?**
+Not yet — Lossless exports the full conversation. Trimming after export (in Word, or by editing the Markdown) is the workaround for now.
+
+**Which browsers work?**
+Any Chromium-based browser: Chrome, Edge, Brave, Arc. It's a Manifest V3 extension.
+
+## Roadmap
+
+- One-click install via the Chrome Web Store
+- Selective export (pick a message range)
+- More export themes / styling options
+- Additional platforms as people ask for them
 
 ## Security & privacy
 
