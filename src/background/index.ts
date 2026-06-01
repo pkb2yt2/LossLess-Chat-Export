@@ -356,7 +356,7 @@ async function runExport(req: ExportRequest): Promise<void> {
     const tab = await getActiveTab();
     if (!tab.id) throw new Error("Active tab has no id.");
     if (!isSupportedChatUrl(tab.url)) {
-      throw new Error("Open a ChatGPT, Claude, Gemini, Grok, or Perplexity conversation tab first.");
+      throw new Error("Open a ChatGPT, Claude, Gemini, Grok, Perplexity, or DeepSeek conversation tab first.");
     }
 
     setStage("fetching", 0.03);

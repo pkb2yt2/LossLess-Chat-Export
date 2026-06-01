@@ -7,9 +7,12 @@ end users, store reviewers, and anyone auditing the extension.
 
 **Nothing.** No telemetry. No analytics. No external requests.
 
-The only network call Lossless makes is to `chatgpt.com/backend-api/conversation/{id}` —
-ChatGPT's own backend, requested from a tab you already have open, using cookies
-that are already there. This is the same data your browser already has on screen.
+The only network calls Lossless makes are to the chat platform you're already on —
+e.g. `chatgpt.com/backend-api/conversation/{id}` — that platform's own backend,
+requested from a tab you already have open, using cookies that are already there.
+This is the same data your browser already has on screen. Other adapters (Claude,
+Gemini, Grok, Perplexity, DeepSeek) read the conversation the same way: same-origin
+only, no third party.
 
 Downloaded files are written to your browser's normal download folder via
 `chrome.downloads`. They never leave your machine.
@@ -21,7 +24,8 @@ Downloaded files are written to your browser's normal download folder via
 | `downloads` | To save the exported file via `chrome.downloads.download` |
 | `activeTab` | To message the content script in your active chat tab |
 | `storage` | Reserved for future user-preference persistence (not used yet) |
-| `host_permissions: chatgpt.com, chat.openai.com` | So the service worker may fetch image bytes for embedded images. Same-origin only — never to third parties. |
+| `host_permissions` (the 6 chat origins) | So the service worker may fetch image bytes for embedded images on the chat you're exporting. Same-origin only — never to third parties. |
+| `offscreen` | To run the DOCX/PDF renderers, which need DOM and Blob APIs unavailable in a service worker. |
 
 There is **no** `<all_urls>` permission. There is **no** `tabs` permission for cross-tab snooping. There is **no** scripting permission for code-injection outside the declared content scripts.
 
@@ -43,7 +47,7 @@ There is **no** `<all_urls>` permission. There is **no** `tabs` permission for c
    The service worker refuses to write a file with a MIME type that isn't in the closed allowlist (`text/markdown`, `text/plain`, `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`).
 
 6. **Web-accessible resources scoped to chat origins only.**
-   Bundled fonts are only exposed to chatgpt.com / chat.openai.com — not the wider web.
+   Bundled fonts are exposed only to the six supported chat origins — not the wider web.
 
 7. **No `innerHTML` / `outerHTML` / `dangerouslySetInnerHTML` / `{@html}`.**
    The popup uses Svelte's default escaped interpolation throughout.
